@@ -58,6 +58,7 @@ games of chance for money — ever.
 | **Runner archetype + levels + activity boosts** | ✅ | Flagship. |
 | **More archetypes** | 💡 | `reaction`, `maze` engines to broaden variety (spec model already supports it). |
 | **Cosmetics / skins** | 🔨 | **P0 shipped** — XP + levels + unlockable courier skins / parcels / trails / world themes (Wardrobe UI), all procedural, cosmetic-only. Design + phasing: [docs/cosmetics-spec.md](./docs/cosmetics-spec.md). Next: P1 coin shop + depth; P2 on-chain ownership + tradable Hive-Engine NFTs. |
+| **First-minute friction** | 📋 | Small gaps that decide whether a new player stays: the hint says "Tap" but tap is only a short hop and holding gives the full jump; after Game Over Space does nothing, so a restart needs a mouse click every time; ordinary coins award points with only a flash, no `+N`, unlike block and whale coins. *Raised by Adem, day 1.* |
 | **Difficulty modes / endless leaderboard** | 💡 | Casual vs. hardcore; a permanent all-time board alongside the weekly. |
 
 ## 5. Hive-native depth
@@ -67,6 +68,7 @@ games of chance for money — ever.
 | **Live block feed + witness avatars** | ✅ | The world is driven by real Hive activity. |
 | **Posts as billboards + collectible post-coins** | ✅ | Discovery toast opens the real post on peakd. |
 | **Official Hive logo + on-chain-city visuals** | ✅ | Rendered from the brand SVG. |
+| **Make the on-chain data legible** | 📋 | The world already *is* real Hive activity, but a new player reads it as decoration. Show a short receipt on pickup (`Block #112,144,098 · @good-karma · 212 ops`) so a bigger coin visibly means a busier block; give the run card links for the run's biggest block, biggest transfer and witnesses passed (post-coins already link to peakd, blocks/witnesses/transfers don't); let guests pick interests so billboards pull from matching communities instead of random posts. *Raised by Adem, day 1 — he was served an insurance ad.* This is what turns the game from a runner with Hive graphics into a window into Hive. |
 | **Witness-support / DHF quests** | 💡 | Optional quests that nudge engagement with the ecosystem (e.g. explore a witness's page) — informational, never vote-buying. |
 | **On-chain achievements as NFTs** | 💡 | Mint milestone badges as Hive-Engine NFTs (status + tradability). |
 
@@ -79,7 +81,7 @@ games of chance for money — ever.
 | **Self-hosted CORS image proxy** | 💡 | Replace the `wsrv.nl` dependency for avatars/logos in production. |
 | **HAF-based indexer** | 💡 | If score volume outgrows block-streaming in an Action, move to a HAF app / small service; add all-time aggregates. |
 | **Server-side score validation / anti-cheat** | 💡 | Scores are currently self-reported (signed, but not gameplay-verified). For real prizes, add replay/seed verification or a trusted scoring path. |
-| **Sound & music** | 💡 | Chiptune SFX/music (spec already carries an `audioTheme`). |
+| **Sound & music** | 💡 | Chiptune SFX/music (spec already carries an `audioTheme`). Idea from Adem: pitch or weight each block coin's sound by the block's op count, so you can *hear* how busy the chain is. |
 
 ---
 
