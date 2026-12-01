@@ -187,7 +187,7 @@ indexer/
 data/leaderboard.json     public standings (committed by CI, fetched by the client)
 .github/workflows/
   deploy.yml              build + deploy to GitHub Pages on push to main
-  indexer.yml             scheduled contest indexer (cron */15m)
+  indexer.yml             scheduled contest indexer (cron 7,22,37,52: every 15 min, off the quarter hour)
 ```
 
 ---
