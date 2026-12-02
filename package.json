@@ -1,9 +1,9 @@
 {
-  "name": "playforge-prototype",
+  "name": "hive-runner",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Stage 1 prototype — AI-built, activity-powered mini-games on Hive. Catcher archetype + mock activity hooks.",
+  "description": "An arcade runner built from the live Hive blockchain: real blocks, witnesses and posts stream past you, your on-chain activity powers your run, and scores compete on a weekly on-chain leaderboard.",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
