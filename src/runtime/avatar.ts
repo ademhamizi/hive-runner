@@ -1,14 +1,15 @@
 // Loads a Hive account's profile picture and masks it into a circular avatar on a coin
 // Graphics. Falls back silently to the coin's fill color if the image fails to load.
-// images.hive.blog avatars lack CORS headers (WebGL needs them), so we route through the
-// CORS-enabled wsrv.nl image proxy. Textures are cached by URL by Assets.
+// images.hive.blog avatars lack CORS headers (WebGL needs them), so they come from Actifit's
+// own image host, which fetches the avatar by account name and serves it CORS-clean
+// (usermedia.actifit.io/hive-avatar/<account>, cached a day). Textures are cached by URL by Assets.
 
 import { Assets, Graphics, Sprite } from "pixi.js";
 
 export function attachAvatar(gfx: Graphics, account: string, r: number) {
   if (!account) return;
-  const url = `https://wsrv.nl/?url=images.hive.blog/u/${account}/avatar&w=96&h=96&output=png`;
-  Assets.load({ src: url, loadParser: "loadTextures" })
+  const url = `https://usermedia.actifit.io/hive-avatar/${encodeURIComponent(account)}`;
+  Assets.load({ src: url, parser: "texture" })
     .then((tex) => {
       if (!tex || gfx.destroyed) return;
       const sprite = new Sprite(tex);

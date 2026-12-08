@@ -242,8 +242,10 @@ data without redeploying the site.
 - **Hive nodes** — each `hive/*.ts` module lists public API nodes and rotates on failure.
 - **Energy formula** — caps and ratios (RC baseline, ops-per-energy, steps-per-energy) live in
   `src/activity/mockActivity.ts`.
-- **Images** — avatars/logos are proxied through `wsrv.nl` for WebGL CORS. For production you should
-  **self-host a CORS image proxy** rather than depend on a third party.
+- **Images** — in-game avatars come from Actifit's own image host,
+  `https://usermedia.actifit.io/hive-avatar/<account>`, which serves Hive avatars with CORS headers
+  for WebGL. It takes an account name only (no URL), so it is not an open proxy. A failed avatar falls
+  back to the plain coin.
 
 ---
 

@@ -78,7 +78,7 @@ games of chance for money — ever.
 |---|---|---|
 | **Scheduled Action score indexer** | ✅ | Zero-server leaderboard aggregation. |
 | **Keychain login + persistent session** | ✅ | |
-| **Self-hosted CORS image proxy** | 💡 | Replace the `wsrv.nl` dependency for avatars/logos in production. |
+| **Self-hosted CORS image proxy** | ✅ | Avatars come from `usermedia.actifit.io/hive-avatar/<account>` (actifit/image-hoster #5) instead of `wsrv.nl`. |
 | **HAF-based indexer** | 💡 | If score volume outgrows block-streaming in an Action, move to a HAF app / small service; add all-time aggregates. |
 | **Server-side score validation / anti-cheat** | 💡 | Scores are currently self-reported (signed, but not gameplay-verified). For real prizes, add replay/seed verification or a trusted scoring path. |
 | **Sound & music** | 💡 | Chiptune SFX/music (spec already carries an `audioTheme`). Idea from Adem: pitch or weight each block coin's sound by the block's op count, so you can *hear* how busy the chain is. |
