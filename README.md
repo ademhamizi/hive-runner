@@ -185,6 +185,7 @@ indexer/
   index.mjs               block-streaming score indexer (runs in CI)
   state.json              checkpoint + best-score-per-week map (committed by CI)
 data/leaderboard.json     public standings (committed by CI, fetched by the client)
+public/                   static files copied as-is into the site (og-image.png, favicons)
 .github/workflows/
   deploy.yml              build + deploy to GitHub Pages on push to main
   indexer.yml             scheduled contest indexer (cron 7,22,37,52: every 15 min, off the quarter hour)
