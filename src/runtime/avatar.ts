@@ -9,7 +9,7 @@ import { Assets, Graphics, Sprite } from "pixi.js";
 export function attachAvatar(gfx: Graphics, account: string, r: number) {
   if (!account) return;
   const url = `https://usermedia.actifit.io/hive-avatar/${encodeURIComponent(account)}`;
-  Assets.load({ src: url, loadParser: "loadTextures" })
+  Assets.load({ src: url, parser: "texture" })
     .then((tex) => {
       if (!tex || gfx.destroyed) return;
       const sprite = new Sprite(tex);
