@@ -81,7 +81,7 @@ games of chance for money — ever.
 | **Self-hosted CORS image proxy** | ✅ | Avatars come from `usermedia.actifit.io/hive-avatar/<account>` (actifit/image-hoster #5) instead of `wsrv.nl`. |
 | **HAF-based indexer** | 💡 | If score volume outgrows block-streaming in an Action, move to a HAF app / small service; add all-time aggregates. |
 | **Server-side score validation / anti-cheat** | 💡 | Scores are currently self-reported (signed, but not gameplay-verified). For real prizes, add replay/seed verification or a trusted scoring path. |
-| **Sound & music** | 💡 | Chiptune SFX/music (spec already carries an `audioTheme`). Idea from Adem: pitch or weight each block coin's sound by the block's op count, so you can *hear* how busy the chain is. |
+| **Sound & music** | ✅ | Synthesised chiptune SFX + music (`src/audio/`), voiced by the spec's `audioTheme`, persistent mute (button or `M`), no audio files. Adem's idea is built: each block's tick and block-coin chime are pitched by its op count on a pentatonic scale, and the music's hi-hats follow how busy the chain is. |
 
 ---
 
