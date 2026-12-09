@@ -67,6 +67,12 @@ scheduled GitHub Action that indexes scores. No gambling — every reward is ski
   time, and the points it gave you. Open it with a **click, a tap or Enter** (Esc dismisses); the run
   pauses while you read. The card stays 8 s, and its countdown stops while you point at it or focus it.
 - **Keyboard-friendly**: every control shows a clear focus ring.
+- **Run report** at game over: the score **split by where it came from** (distance, block coins, posts,
+  whale coins, coins), **the real chain you carried** (block range linked to a block explorer, operations,
+  witnesses), **the posts you found**, your level name, XP and personal best, and what to do next (play
+  again with Enter, or enter the weekly contest). A full-screen sheet on phones.
+- **📚 Reading list**: every post you collect is saved (in this browser) to read after the run, marked
+  read once opened, removable one by one.
 
 ### 🏁 Social & competition
 - **In-world ghost racers** — translucent rival runners race **on the track beside you**, driven by
@@ -190,6 +196,9 @@ src/
   audio/
     sound.ts              synthesised SFX + music loop, mute, audioTheme voices (no audio files)
     scale.ts              chain sonification: block op count → pentatonic note
+  report/
+    runReport.ts          the game-over run report (score by source, chain carried, posts found)
+    readingList.ts        posts collected in runs, kept to read later (localStorage)
   activity/mockActivity.ts  hybrid energy formula (+ guest/dev fallback inputs)
   hive/
     HiveFeed.ts           live head-block poller + op parser
