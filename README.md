@@ -96,6 +96,17 @@ scheduled GitHub Action that indexes scores. No gambling — every reward is ski
 - The **official Hive logo** (rendered from its brand SVG, tinted/scaled) appears on the parcel, the
   pickup coins, drifting in the background, and as a "HIVE" watermark.
 
+### 🔊 Sound — you can hear the chain
+- **Everything is synthesised in the browser** (Web Audio API): no audio files to download, so sound
+  can never delay the first frame. Audio starts on the player's first tap or key press.
+- **Chain sonification** — each new Hive block plays a soft tick, and a block coin chimes when
+  collected, both **pitched by the block's op count** on a pentatonic scale (busier block = higher
+  note; 100+ ops adds a fifth). A big transfer's golden coin plays a deep gong.
+- **Chiptune music** whose tempo rises with the level and whose hi-hats get busier when the chain is.
+- Cues for jump, coin, post-coin, heart, shield, hit, level-up and game over.
+- **🔊/🔇 button (or `M`)**, remembered across reloads. Audio pauses with the game and while the tab
+  is hidden. Each game's spec `world.audioTheme` picks its voice: `chiptune`, `arcade`, `calm` or `none`.
+
 ---
 
 ## How it works
@@ -173,6 +184,9 @@ src/
     hiveLogo.ts           official Hive logo, rendered from brand SVG (tintable/scalable)
     avatar.ts             witness/author avatars via CORS image proxy
     hooks.ts              maps activity → gameplay modifiers
+  audio/
+    sound.ts              synthesised SFX + music loop, mute, audioTheme voices (no audio files)
+    scale.ts              chain sonification: block op count → pentatonic note
   activity/mockActivity.ts  hybrid energy formula (+ guest/dev fallback inputs)
   hive/
     HiveFeed.ts           live head-block poller + op parser

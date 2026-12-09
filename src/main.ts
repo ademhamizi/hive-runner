@@ -15,6 +15,7 @@ import { CONTEST, weekId, msUntilWeekEnd, formatCountdown, type LeaderboardFile 
 import { markPlayed, recordRun, getStreak, getQuests, getDailyBonusLives } from "./daily.ts";
 import { resolveCosmetics, applyRun, getLevelInfo, ownedIds, getEquipped, equip, getMilestones } from "./cosmetics/progression.ts";
 import { byType, byId, unlockLabel, perkLabel, TYPES, type CosmeticType } from "./cosmetics/catalog.ts";
+import { sound } from "./audio/sound.ts";
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -77,6 +78,7 @@ const postScoreBtn = $("post-score") as HTMLButtonElement;
 const overlayBtn = $("playagain") as HTMLButtonElement; // contextual: Start / Resume / Play again
 const startBtn = $("start-btn") as HTMLButtonElement;
 const pauseBtn = $("pause-btn") as HTMLButtonElement;
+const muteBtn = $("mute-btn") as HTMLButtonElement;
 const modeRanked = $("mode-ranked") as HTMLButtonElement;
 const modeFree = $("mode-free") as HTMLButtonElement;
 const modeNote = $("mode-note");
@@ -370,17 +372,26 @@ function markRunStart() {
 }
 function beginPlay() {
   started = true; paused = false; setOverlay("none"); updatePauseBtn();
+  sound.startMusic();
   markRunStart();
   const { streak, increased } = markPlayed(); // count today's play toward the streak
   if (increased) { showToast(`🔥 ${streak}-day streak!`); renderQuests(); }
 }
-function resumePlay() { paused = false; setOverlay("none"); updatePauseBtn(); }
+function resumePlay() { paused = false; setOverlay("none"); updatePauseBtn(); sound.resumeMusic(); }
 function togglePause() {
   if (!started || lastGameOver) return;
   paused = !paused;
   setOverlay(paused ? "resume" : "none");
   updatePauseBtn();
+  if (paused) sound.pauseMusic(); else sound.resumeMusic();
 }
+
+// Sound on/off, remembered across reloads. The M key does the same.
+function renderMute() {
+  muteBtn.textContent = sound.muted ? "🔇 Sound off" : "🔊 Sound on";
+  muteBtn.setAttribute("aria-pressed", String(sound.muted));
+}
+function toggleMute() { sound.toggleMute(); renderMute(); }
 
 // In-world ghost racing: you chase REAL scores rendered as translucent runners on the track —
 // your personal best + the leaderboard rival one rank above you, plus (when a Team is picked)
@@ -598,6 +609,16 @@ async function boot() {
   // dev: force-equip cosmetics for preview/sharing, e.g. ?equip=skin_sky,theme_neon (owned only)
   const eq = qp.get("equip");
   if (eq) for (const id of eq.split(",")) { const c = byId(id.trim()); if (c) equip(c.type, c.id); }
+  // Sound: armed for the first tap/key (nothing loads, so the first frame is never delayed)
+  sound.install();
+  renderMute();
+  muteBtn.addEventListener("click", toggleMute);
+  addEventListener("keydown", (e) => {
+    const t = e.target as HTMLElement | null;
+    const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+    if (!typing && (e.key === "m" || e.key === "M")) toggleMute();
+  });
+
   start(false); // set up the flagship game in a "ready" state — press Start to play
   if (qp.get("play") === "1") beginPlay(); // dev: skip the Start overlay
   if (qp.get("pt") === "1") showPostToast({ author: "yalloveme", permlink: "sample", title: "NOT EVERY CROWN BELONGS TO A KING", community: "Hive" }); // dev: preview the post toast
@@ -611,6 +632,8 @@ function start(autostart = false) {
   lastGameOver = false;
   paused = false;
   started = autostart;
+  sound.setTheme(currentSpec.world.audioTheme); // each game's spec picks its sound (chiptune, arcade, calm or none)
+  if (autostart) sound.startMusic(); else sound.stopMusic();
   postCoinsThisRun = 0;
   if (autostart) markRunStart(); else runStart = null;
   updatePostBtn();

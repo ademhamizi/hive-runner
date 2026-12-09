@@ -10,6 +10,7 @@ import type { GameSpec, EntityDef } from "../types/spec.ts";
 import type { EngineState } from "./engineState.ts";
 import { Background } from "./Background.ts";
 import { attachAvatar } from "./avatar.ts";
+import { sound } from "../audio/sound.ts";
 import type { HiveFeed, BlockInfo } from "../hive/HiveFeed.ts";
 export type { EngineState };
 
@@ -191,6 +192,7 @@ export class FallingEngine {
   private beginNextLevel() {
     this.phase = "play";
     this.state.level += 1;
+    sound.levelUp(this.state.level);
     this.state.caught = 0;
     this.levelTimeMs = 0;
     this.state.target = this.targetForLevel(this.state.level);
@@ -274,6 +276,7 @@ export class FallingEngine {
 
   private onNewBlock(info: BlockInfo) {
     this.pulse();
+    sound.blockArrived(info.opCount);
     // block coin grows with the number of ops in the block (busier block = bigger reward)
     const r = Math.min(44, 15 + info.opCount * 0.9);
     const label = info.witness ? `#${info.num}\n@${info.witness}` : `#${info.num}`;
@@ -383,12 +386,14 @@ export class FallingEngine {
         if (o.special) this.floatPoints(o.gfx.position.x, o.gfx.position.y, `+${Math.round(o.value * this.scoreMultiplier)}`);
       } else if (outcome === "gain_life") this.state.lives += 1;
       this.flash(0x6cff8a);
+      if (outcome === "gain_life") sound.heart(); else sound.coin();
       this.onCatch();
     } else {
       const outcome = this.spec.entities.find((e) => e.role === "hazard")?.onHit;
       if (outcome === "lose_life") {
         this.state.lives -= 1;
         this.flash(0xff5a5a);
+        sound.hit();
         if (this.state.lives <= 0) this.gameOver();
       }
     }
@@ -402,6 +407,7 @@ export class FallingEngine {
 
   private gameOver() {
     this.state.over = true;
+    sound.gameOver();
     const { width, height } = this.spec.world;
     this.overlay = new Container();
     const dim = new Graphics().rect(0, 0, width, height).fill({ color: 0x000000, alpha: 0.6 });
