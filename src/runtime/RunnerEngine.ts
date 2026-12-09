@@ -181,7 +181,7 @@ export class RunnerEngine {
     onState?: (s: EngineState) => void,
     private hiveFeed?: HiveFeed,
     private postFeed?: PostFeed,
-    private onPost?: (post: HivePost) => void, // fired when a post-coin is collected
+    private onPost?: (post: HivePost, points: number) => void, // fired when a post-coin is collected
     private cos: CosmeticRender = DEFAULT_COS, // equipped cosmetics (skin/parcel/trail/theme)
     ghosts: RaceGhost[] = [],                  // real-score rivals to race in-world
     private onGhostPass?: (label: string) => void,
@@ -638,7 +638,8 @@ export class RunnerEngine {
     const r = 22;
     const gfx = new Graphics().circle(0, 0, r).fill(0xc86bff);
     gfx.circle(0, 0, r).stroke({ width: 2, color: 0xffffff, alpha: 0.8 });
-    const badge = new Text({ text: "📝", style: { fontFamily: "system-ui", fontSize: 16, align: "center" } });
+    // name the post before you reach it: whose post it is, not just a 📝 icon
+    const badge = new Text({ text: `📝 @${post.author}`, style: { fontFamily: "system-ui", fontSize: 12, fontWeight: "700", fill: 0xf2e9ff, align: "center", stroke: { color: 0x1b1030, width: 3 } } });
     badge.anchor.set(0.5); badge.position.set(0, -r - 14);
     gfx.addChild(badge);
     attachAvatar(gfx, post.author, r);
@@ -812,7 +813,7 @@ export class RunnerEngine {
         this.state.score = Math.floor(this.scoreExact);
         this.flash(0x6cff8a);
         if (o.special) this.floatPoints(o.gfx.position.x, o.gfx.position.y, `+${gained}`);
-        if (o.post) this.onPost?.(o.post);
+        if (o.post) this.onPost?.(o.post, gained);
         if (o.chime?.kind === "block") sound.blockCoin(o.chime.ops);
         else if (o.chime?.kind === "whale") sound.whale();
         else if (o.post) sound.post();

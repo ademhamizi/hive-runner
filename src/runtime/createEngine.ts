@@ -24,7 +24,7 @@ export function createEngine(
   onState?: (s: EngineState) => void,
   hiveFeed?: HiveFeed,
   postFeed?: PostFeed,
-  onPost?: (post: HivePost) => void,
+  onPost?: (post: HivePost, points: number) => void,
   cosmetics?: CosmeticRender,
   ghosts?: RaceGhost[],
   onGhostPass?: (label: string) => void,

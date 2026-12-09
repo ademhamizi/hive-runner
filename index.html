@@ -153,16 +153,40 @@
       #mode-note { font-size: 11px; }
       #toast { position: fixed; left: 50%; transform: translateX(-50%); top: 16px; background: #10261c; color: #8dff9e; border: 1px solid #2a5; padding: 9px 16px; border-radius: 10px; font-size: 13px; z-index: 50; opacity: 0; pointer-events: none; transition: opacity .3s; }
       #toast.show { opacity: 1; }
-      /* post-coin pickup: a clickable "you found a Hive post" toast (purple, matches the post-coins) */
-      #post-toast { position: fixed; left: 50%; transform: translateX(-50%); top: 54px; display: none; align-items: center; gap: 9px;
-        width: min(430px, 92vw); box-sizing: border-box; background: #1b1030; color: #f2e9ff; border: 1px solid #c86bff;
-        padding: 7px 12px 7px 8px; border-radius: 999px; font-size: 13px; z-index: 55; text-decoration: none;
-        box-shadow: 0 6px 22px #0009; opacity: 0; transition: opacity .25s; }
-      #post-toast.show { display: flex; opacity: 1; }
-      #post-toast img { width: 28px; height: 28px; border-radius: 50%; background: #322; object-fit: cover; flex: none; border: 1px solid #c86bff88; }
-      #post-toast .pt-txt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      #post-toast .pt-name { font-weight: 800; color: #d9b6ff; }
-      #post-toast .pt-go { flex: none; font-weight: 800; color: #b98cff; font-size: 12px; }
+      /* post-coin pickup: a card with the real post (who, what, how it's doing, what it gave you).
+         Open it with a click, a tap or Enter; the bar along the bottom shows how long it stays,
+         and stops while you point at it or focus it. Purple matches the post-coins. */
+      #post-card { position: absolute; left: 50%; top: 34px; transform: translate(-50%, -8px); width: min(460px, calc(100% - 16px));
+        box-sizing: border-box; background: #1b1030f2; color: #f2e9ff; border: 2px solid #c86bff; border-radius: 14px;
+        z-index: 55; overflow: hidden; box-shadow: 0 10px 30px #000a, 0 0 0 4px #c86bff22;
+        opacity: 0; visibility: hidden; transition: opacity .2s, transform .2s, visibility .2s; }
+      #post-card.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+      #pc-link { display: grid; grid-template-columns: 60px 1fr; gap: 3px 12px; padding: 10px 40px 12px 10px;
+        color: inherit; text-decoration: none; touch-action: manipulation; border-radius: 12px; }
+      #pc-img { grid-row: 1 / span 4; width: 60px; height: 60px; border-radius: 10px; object-fit: cover; background: #322; }
+      #post-card .pc-who { font-size: 12px; font-weight: 700; color: #d9b6ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #post-card .pc-title { font-size: 15px; font-weight: 800; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      #post-card .pc-excerpt { font-size: 12px; line-height: 1.35; color: #cbb9e6; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      #post-card .pc-stats { font-size: 12px; color: #b9a6d6; }
+      #post-card .pc-foot { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+      #post-card .pc-gain { font-size: 13px; font-weight: 800; color: #8dff9e; }
+      #post-card .pc-gain small { font-weight: 600; color: #b9a6d6; }
+      #post-card .pc-cta { flex: none; display: inline-flex; align-items: center; min-height: 34px; padding: 0 14px; border-radius: 999px;
+        background: #c86bff; color: #1b1030; font-size: 13px; font-weight: 800; }
+      #post-card .pc-touch { display: none; }
+      @media (pointer: coarse) { #post-card .pc-key { display: none; } #post-card .pc-touch { display: inline; } }
+      /* small screens: a shorter card, so it covers less of the game */
+      @media (max-width: 560px) { #post-card .pc-excerpt { display: none; } #pc-link { grid-template-columns: 46px 1fr; padding: 8px 38px 10px 8px; }
+        #pc-img { width: 46px; height: 46px; grid-row: 1 / span 3; } #post-card .pc-title { font-size: 14px; -webkit-line-clamp: 1; } }
+      #pc-close { position: absolute; top: 6px; right: 6px; width: 32px; height: 32px; padding: 0; border-radius: 50%;
+        background: transparent; color: #d9b6ff; font-size: 16px; }
+      #pc-timer { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: #c86bff; transform-origin: left; }
+      #post-card.show #pc-timer { animation: pc-countdown var(--pc-ms, 8000ms) linear forwards; }
+      #post-card:hover #pc-timer, #post-card:focus-within #pc-timer, #post-card.hold #pc-timer { animation-play-state: paused; }
+      @keyframes pc-countdown { to { transform: scaleX(0); } }
+      /* keyboard users: a clear, high-contrast ring on whatever has focus */
+      :where(a, button, input, select, summary, [tabindex]):focus-visible { outline: 3px solid #ffd23f; outline-offset: 2px; }
+      #pc-link:focus-visible { outline-offset: -5px; }
       /* weekly contest — collapsible so it never eats the game's viewport space */
       #contest { width: min(460px, 94vw); background: #14141f; border: 1px solid #262633; border-radius: 10px; font-size: 12px; }
       .contest-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; user-select: none; }
@@ -258,6 +282,12 @@
       </div>
       <div id="stage-host">
         <button id="playagain">↻ Play again</button>
+        <!-- collected post: sits on the game's sky, under the HUD, so it never covers the page controls -->
+        <div id="post-card" aria-live="polite" aria-atomic="true">
+          <a id="pc-link" target="_blank" rel="noopener noreferrer"></a>
+          <button id="pc-close" type="button" aria-label="Dismiss post (Esc)" title="Dismiss (Esc)">✕</button>
+          <div id="pc-timer"></div>
+        </div>
       </div>
       <div id="quests">
         <div class="contest-head" id="quests-toggle">
@@ -336,7 +366,6 @@
       </div>
     </div>
     <div id="toast"></div>
-    <a id="post-toast" target="_blank" rel="noopener noreferrer"></a>
     <div id="intro" class="intro-back" style="display:none">
       <div class="intro-card">
         <span class="intro-watermark" aria-hidden="true"><svg viewBox="0 0 220 190"><path d="M157.27,107.26a1,1,0,0,1,.82,1.42l-46.75,80.85a1,1,0,0,1-.82.47H81.94a.94.94,0,0,1-.81-1.42l46.75-80.85a.94.94,0,0,1,.81-.47ZM129.48,84.09a1,1,0,0,1-.82-.47L81.13,1.42A.94.94,0,0,1,81.94,0h28.58a1,1,0,0,1,.82.47l47.53,82.2a.94.94,0,0,1-.81,1.42Z"/><path d="M135.13,1.42A.94.94,0,0,1,136,0h28.62a.93.93,0,0,1,.81.47l54.49,94.06a.93.93,0,0,1,0,.94l-54.49,94.06a.93.93,0,0,1-.81.47H136a.94.94,0,0,1-.82-1.42L189.34,95Zm-23.26,93.1a1,1,0,0,1,0,1L57.13,189.53a1,1,0,0,1-1.65,0L.13,95.48a1,1,0,0,1,0-1L54.87.47a1,1,0,0,1,1.65,0Z"/></svg></span>

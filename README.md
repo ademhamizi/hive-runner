@@ -62,8 +62,11 @@ scheduled GitHub Action that indexes scores. No gambling — every reward is ski
 ### 📝 Posts in the game
 - **Billboards** — real freshly-published Hive posts drift by as background signposts (author avatar +
   title). Once you log in, the source switches to **posts from accounts you follow**.
-- **Post-coins** — collectible coins carrying a real post; grabbing one pops a **clickable discovery
-  toast** that opens the post on peakd (the game auto-pauses so you don't die while reading).
+- **Post-coins** — collectible coins carrying a real post, labelled with its author. Grabbing one shows a
+  **post card**: picture, author and community, title, opening lines, votes, comments, rewards, reading
+  time, and the points it gave you. Open it with a **click, a tap or Enter** (Esc dismisses); the run
+  pauses while you read. The card stays 8 s, and its countdown stops while you point at it or focus it.
+- **Keyboard-friendly**: every control shows a clear focus ring.
 
 ### 🏁 Social & competition
 - **In-world ghost racers** — translucent rival runners race **on the track beside you**, driven by
