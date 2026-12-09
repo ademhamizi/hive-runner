@@ -298,28 +298,57 @@ $("intro-begin").addEventListener("click", hideIntro);
 $("story-btn").addEventListener("click", showIntro);
 if (!localStorage.getItem("hiverunner_intro") || new URLSearchParams(location.search).get("intro") === "1") showIntro();
 
-// Post-coin pickup → a distinct, clickable "you discovered a Hive post" toast.
-// Clicking opens the real post on peakd in a new tab (content-discovery while you run).
-const postToast = $("post-toast") as HTMLAnchorElement;
-let postToastTimer: number | undefined;
-function showPostToast(post: HivePost) {
+// Post-coin pickup → a card with the real post: who wrote it, what it says, how it's doing on
+// Hive, and what grabbing it gave you. Open it with a click, a tap or Enter; Esc or ✕ dismisses.
+// It stays 8 s (the bar along the bottom), and the countdown stops while you point at it,
+// focus it, or the run is paused.
+const postCard = $("post-card");
+const pcLink = $("pc-link") as HTMLAnchorElement;
+const pcClose = $("pc-close") as HTMLButtonElement;
+const POST_CARD_MS = 8000;
+const postCardOpen = () => postCard.classList.contains("show");
+const hidePostCard = () => postCard.classList.remove("show");
+function showPostCard(post: HivePost, points = 0) {
   postCoinsThisRun++; // a post-coin was just collected (drives a daily quest)
   const author = isAccountName(post.author) ? post.author : "";
-  postToast.href = author
+  pcLink.href = author
     ? `https://peakd.com/@${author}` + (post.permlink ? "/" + encodeURIComponent(post.permlink) : "")
     : "https://peakd.com";
-  const img = el("img", ""); img.src = avatarUrl(author); img.alt = "";
-  const txt = el("span", "pt-txt");
-  txt.append("📝 ", el("span", "pt-name", "@" + author), " · " + post.title);
-  postToast.replaceChildren(img, txt, el("span", "pt-go", "open ↗"));
-  postToast.classList.add("show");
-  clearTimeout(postToastTimer);
-  postToastTimer = window.setTimeout(() => postToast.classList.remove("show"), 4000);
+  // the post's own picture (through Hive's image proxy), else the author's avatar
+  const img = el("img", ""); img.id = "pc-img"; img.alt = "";
+  img.addEventListener("error", () => { img.src = avatarUrl(author); }, { once: true });
+  img.src = post.image ? `https://images.hive.blog/120x120/${post.image}` : avatarUrl(author);
+  const source = postFeed.isPersonal ? "Your feed" : "Fresh on Hive";
+  const who = el("span", "pc-who", `📝 ${source} · @${author}` + (post.community ? ` · ${post.community}` : ""));
+  const stats = [
+    post.votes ? `👍 ${post.votes}` : "",
+    post.comments ? `💬 ${post.comments}` : "",
+    post.payout && post.payout >= 0.01 ? `💰 $${post.payout.toFixed(2)}` : "",
+    post.minutes ? `⏱ ${post.minutes} min read` : "",
+  ].filter(Boolean).join("  ·  ") || "Just posted: be one of the first readers";
+  const gain = el("span", "pc-gain", points ? `+${points} pts ` : "");
+  gain.append(el("small", "", `· post #${postCoinsThisRun} this run`));
+  const cta = el("span", "pc-cta");
+  cta.append(el("span", "pc-key", "Read · Enter ↵"), el("span", "pc-touch", "Tap to read"));
+  const foot = el("span", "pc-foot");
+  foot.append(gain, cta);
+  const body = post.excerpt ? [el("span", "pc-excerpt", post.excerpt)] : [];
+  pcLink.replaceChildren(img, who, el("span", "pc-title", post.title), ...body, el("span", "pc-stats", stats), foot);
+  pcLink.title = "Opens on PeakD in a new tab; the run pauses while you read";
+  // restart the countdown bar; when it runs out, the card hides
+  postCard.style.setProperty("--pc-ms", `${POST_CARD_MS}ms`);
+  postCard.classList.remove("show");
+  void postCard.offsetWidth;
+  postCard.classList.add("show");
 }
-// Opening a post steals focus — auto-pause a running game so the player doesn't die while reading.
-$("post-toast").addEventListener("click", () => {
+// Opening a post steals focus: pause a running game so the player doesn't lose a life reading.
+function onPostOpened() {
   if (started && !paused && !lastGameOver) togglePause();
-});
+  pcLink.querySelector(".pc-cta")?.replaceChildren("Opened ✓");
+}
+pcLink.addEventListener("click", onPostOpened);
+pcClose.addEventListener("click", hidePostCard);
+$("pc-timer").addEventListener("animationend", hidePostCard);
 // Postable = a finished Ranked run that was started while this same account was loaded.
 function postBlocker(): string {
   const r = finishedRun;
@@ -366,6 +395,7 @@ function updatePauseBtn() {
   document.body.classList.toggle("playing", started && !lastGameOver && !paused);
   pauseBtn.disabled = !started || lastGameOver;
   pauseBtn.textContent = paused ? "▶ Resume" : "⏸ Pause";
+  postCard.classList.toggle("hold", paused); // a collected post waits while the run is paused
 }
 function markRunStart() {
   runStart = { account: hiveAccount, ranked: mode === "ranked", startTs: Math.floor(Date.now() / 1000), startBlock: hiveFeed.blockNum || 0 };
@@ -616,12 +646,19 @@ async function boot() {
   addEventListener("keydown", (e) => {
     const t = e.target as HTMLElement | null;
     const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
-    if (!typing && (e.key === "m" || e.key === "M")) toggleMute();
+    if (typing) return;
+    if (e.key === "m" || e.key === "M") toggleMute();
+    // a collected post opens with Enter (new tab, run pauses) and closes with Esc
+    else if (e.key === "Enter" && !e.repeat && postCardOpen() && t !== pcClose) {
+      e.preventDefault();
+      window.open(pcLink.href, "_blank", "noopener,noreferrer");
+      onPostOpened();
+    } else if (e.key === "Escape" && postCardOpen()) hidePostCard();
   });
 
   start(false); // set up the flagship game in a "ready" state — press Start to play
   if (qp.get("play") === "1") beginPlay(); // dev: skip the Start overlay
-  if (qp.get("pt") === "1") showPostToast({ author: "yalloveme", permlink: "sample", title: "NOT EVERY CROWN BELONGS TO A KING", community: "Hive" }); // dev: preview the post toast
+  if (qp.get("pt") === "1") showPostCard({ author: "yalloveme", permlink: "sample", title: "NOT EVERY CROWN BELONGS TO A KING", community: "Hive", excerpt: "A short story about power, patience and the people who quietly hold a community together when nobody is watching…", votes: 42, comments: 7, payout: 3.18, minutes: 4 }, 20); // dev: preview the post card
 }
 
 function start(autostart = false) {
@@ -665,7 +702,7 @@ function start(autostart = false) {
   vBasket.textContent = `×${applied.basketWidthFactor}`;
   vScoreMult.textContent = `×${applied.scoreMultiplier}`;
 
-  engine = createEngine(app, applied.effectiveSpec, applied.bonusLives, applied.scoreMultiplier, onState, hiveFeed, postFeed, showPostToast, resolveCosmetics(), computeGhosts(), onGhostPass, onRaceWon, mode === "free");
+  engine = createEngine(app, applied.effectiveSpec, applied.bonusLives, applied.scoreMultiplier, onState, hiveFeed, postFeed, showPostCard, resolveCosmetics(), computeGhosts(), onGhostPass, onRaceWon, mode === "free");
   engine.mount();
 
   setOverlay(autostart ? "none" : "start"); // show "▶ Start" over the ready scene

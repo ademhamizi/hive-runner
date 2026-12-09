@@ -32,6 +32,13 @@ export interface HivePost {
   permlink: string;
   title: string;
   community?: string; // human-readable community/category, if any
+  // What the post card shows when you collect it (all optional: the feed may not have them)
+  excerpt?: string;   // first lines of the body, markdown and HTML stripped
+  minutes?: number;   // reading time at ~200 words a minute
+  votes?: number;
+  comments?: number;
+  payout?: number;    // pending or paid rewards, in HBD (≈ USD)
+  image?: string;     // first image of the post, if any
 }
 
 export class PostFeed {
@@ -83,12 +90,23 @@ export class PostFeed {
         : await rpc("bridge.get_ranked_posts", { sort: "created", tag: "", observer: "" });
       const mapped: HivePost[] = (raw ?? [])
         .filter((p) => p && p.author && p.title)
-        .map((p) => ({
-          author: String(p.author),
-          permlink: String(p.permlink ?? ""),
-          title: clean(String(p.title)),
-          community: p.community_title || p.category || undefined,
-        }));
+        .map((p) => {
+          const text = plainText(String(p.body ?? ""));
+          const words = text ? text.split(" ").length : 0;
+          const img = p.json_metadata?.image?.[0];
+          return {
+            author: String(p.author),
+            permlink: String(p.permlink ?? ""),
+            title: clean(String(p.title)),
+            community: p.community_title || p.category || undefined,
+            excerpt: text.length > 150 ? text.slice(0, 148).replace(/\s+\S*$/, "") + "…" : text || undefined,
+            minutes: words ? Math.max(1, Math.round(words / 200)) : undefined,
+            votes: Number(p.stats?.total_votes ?? p.active_votes?.length ?? 0),
+            comments: Number(p.children ?? 0),
+            payout: Number(p.payout ?? 0),
+            image: typeof img === "string" && /^https:\/\/[^\s"'<>]+$/.test(img) ? img : undefined,
+          };
+        });
       if (mapped.length) {
         // Shuffle so the stream isn't always the same "created" order (whose top slots are
         // recurring daily posts like Power-Up-Day). Keep `idx` advancing across refreshes —
@@ -103,6 +121,20 @@ export class PostFeed {
       /* keep the previous queue on failure */
     }
   }
+}
+
+/** A post body (markdown + HTML) as one line of plain text, for the excerpt and reading time. */
+function plainText(body: string): string {
+  return body
+    .replace(/<[^>]*>/g, " ")                  // HTML tags
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")     // markdown images
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")   // markdown links → their text
+    .replace(/https?:\/\/\S+/g, " ")           // bare URLs (image links, embeds)
+    .replace(/&[a-z]+;|&#\d+;/gi, " ")         // HTML entities
+    .replace(/[#>*_~`|]+/g, " ")               // headings, quotes, emphasis, tables
+    .replace(/(^|\s)(-{1,}|={2,})(?=\s|$)/g, " ") // list dashes and rules (keeps "well-known")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function clean(s: string): string {
