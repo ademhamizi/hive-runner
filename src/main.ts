@@ -4,7 +4,7 @@ import { runnerDash } from "./specs/runnerDash.ts";
 import { makeActivity, type ActivityInputs } from "./activity/mockActivity.ts";
 import { applyHooks } from "./runtime/hooks.ts";
 import { createEngine, type ArchetypeEngine } from "./runtime/createEngine.ts";
-import type { RaceGhost } from "./runtime/RunnerEngine.ts";
+import { levelArc, type RaceGhost } from "./runtime/RunnerEngine.ts";
 import type { EngineState } from "./runtime/FallingEngine.ts";
 import { HiveFeed } from "./hive/HiveFeed.ts";
 import { PostFeed, type HivePost } from "./hive/PostFeed.ts";
@@ -16,6 +16,8 @@ import { markPlayed, recordRun, getStreak, getQuests, getDailyBonusLives } from 
 import { resolveCosmetics, applyRun, getLevelInfo, ownedIds, getEquipped, equip, getMilestones } from "./cosmetics/progression.ts";
 import { byType, byId, unlockLabel, perkLabel, TYPES, type CosmeticType } from "./cosmetics/catalog.ts";
 import { sound } from "./audio/sound.ts";
+import { savePost, getReadingList, markRead, removePost, clearReadingList, postKey, postUrl } from "./report/readingList.ts";
+import { renderRunReport, hideRunReport } from "./report/runReport.ts";
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -268,6 +270,7 @@ renderQuests();
 let hiveAccount = "";
 let realEnergy: ActivityInputs | null = null; // live on-chain energy inputs when logged in
 let postCoinsThisRun = 0; // for the "collect N post-coins" daily quest
+let runPosts: HivePost[] = []; // the posts collected this run, for the run report
 // The run in progress: who started it and when (wall clock + chain head), fixed at run start.
 interface RunStart { account: string; ranked: boolean; startTs: number; startBlock: number; }
 // A finished run waiting to be posted. It survives restarts, equips and mode changes, and is only
@@ -307,10 +310,12 @@ const pcLink = $("pc-link") as HTMLAnchorElement;
 const pcClose = $("pc-close") as HTMLButtonElement;
 const POST_CARD_MS = 8000;
 const postCardOpen = () => postCard.classList.contains("show");
+let cardPost: HivePost | null = null;
 const hidePostCard = () => postCard.classList.remove("show");
 function showPostCard(post: HivePost, points = 0) {
   postCoinsThisRun++; // a post-coin was just collected (drives a daily quest)
   const author = isAccountName(post.author) ? post.author : "";
+  if (author) { cardPost = post; runPosts.push(post); savePost(post); renderReadingList(); } // kept to read after the run
   pcLink.href = author
     ? `https://peakd.com/@${author}` + (post.permlink ? "/" + encodeURIComponent(post.permlink) : "")
     : "https://peakd.com";
@@ -327,7 +332,7 @@ function showPostCard(post: HivePost, points = 0) {
     post.minutes ? `⏱ ${post.minutes} min read` : "",
   ].filter(Boolean).join("  ·  ") || "Just posted: be one of the first readers";
   const gain = el("span", "pc-gain", points ? `+${points} pts ` : "");
-  gain.append(el("small", "", `· post #${postCoinsThisRun} this run`));
+  gain.append(el("small", "", `· #${postCoinsThisRun} this run · saved to 📚`));
   const cta = el("span", "pc-cta");
   cta.append(el("span", "pc-key", "Read · Enter ↵"), el("span", "pc-touch", "Tap to read"));
   const foot = el("span", "pc-foot");
@@ -345,6 +350,61 @@ function showPostCard(post: HivePost, points = 0) {
 function onPostOpened() {
   if (started && !paused && !lastGameOver) togglePause();
   pcLink.querySelector(".pc-cta")?.replaceChildren("Opened ✓");
+  if (cardPost) postOpened(cardPost);
+}
+// A post opened from the card, the run report or the Reading list counts as read.
+function postOpened(p: HivePost) {
+  markRead(postKey(p));
+  setTimeout(renderReadingList, 0); // after the click has opened the link
+}
+
+// --- Reading list: posts collected in runs, kept to read later ----------------------------
+const readingEl = $("reading");
+const readingToggle = $("reading-toggle");
+const readingListEl = $("reading-list");
+const readingClear = $("reading-clear") as HTMLButtonElement;
+readingToggle.addEventListener("click", () => {
+  readingToggle.setAttribute("aria-expanded", String(readingEl.classList.toggle("open")));
+});
+readingClear.addEventListener("click", () => { clearReadingList(); renderReadingList(); });
+function ago(ts: number): string {
+  const m = Math.round((Date.now() - ts) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+}
+function renderReadingList() {
+  const list = getReadingList().filter((p) => isAccountName(p.author));
+  const unread = list.filter((p) => !p.read).length;
+  $("reading-count").textContent = !list.length ? "empty" : unread ? `${unread} unread` : `${list.length} read`;
+  readingClear.hidden = !list.length;
+  if (!list.length) {
+    readingListEl.replaceChildren(el("li", "rl-empty", "Grab the purple 📝 coins in a run: each one is a real Hive post, saved here to read later."));
+    return;
+  }
+  readingListEl.replaceChildren(...list.map((p) => {
+    const li = el("li", p.read ? "rl-item read" : "rl-item");
+    const a = el("a", "rl-link");
+    a.href = postUrl(p); a.target = "_blank"; a.rel = "noopener noreferrer";
+    const img = el("img", ""); img.src = avatarUrl(p.author); img.alt = ""; img.loading = "lazy";
+    const txt = el("span", "rl-txt");
+    txt.append(el("span", "rl-title", p.title),
+      el("span", "rl-by", `@${p.author}${p.community ? " · " + p.community : ""} · ${ago(p.savedAt)}${p.read ? " · ✓ read" : ""}`));
+    a.append(img, txt);
+    a.addEventListener("click", () => postOpened(p));
+    const x = el("button", "rl-x", "✕");
+    x.type = "button"; x.title = "Remove"; x.setAttribute("aria-label", `Remove "${p.title}"`);
+    x.addEventListener("click", () => { removePost(postKey(p)); renderReadingList(); });
+    li.append(a, x);
+    return li;
+  }));
+}
+renderReadingList();
+
+// --- Run report: shown over the stage when a run ends -------------------------------------
+const runReportEl = $("run-report");
+// Closing the report leaves the finished scene with the usual "Play again" button.
+function closeRunReport() {
+  hideRunReport(runReportEl);
+  if (lastGameOver) setOverlay("playagain");
 }
 pcLink.addEventListener("click", onPostOpened);
 pcClose.addEventListener("click", hidePostCard);
@@ -654,6 +714,12 @@ async function boot() {
       window.open(pcLink.href, "_blank", "noopener,noreferrer");
       onPostOpened();
     } else if (e.key === "Escape" && postCardOpen()) hidePostCard();
+    else if (e.key === "Escape" && runReportEl.classList.contains("show")) closeRunReport();
+    // the run report: Enter plays again (unless a link or button in it has focus)
+    else if (e.key === "Enter" && !e.repeat && runReportEl.classList.contains("show") && !(t instanceof Element && t.closest("a, button"))) {
+      e.preventDefault();
+      overlayBtn.click(); // same path as the Play again button, including the just-died tap guard
+    }
   });
 
   start(false); // set up the flagship game in a "ready" state — press Start to play
@@ -672,6 +738,8 @@ function start(autostart = false) {
   sound.setTheme(currentSpec.world.audioTheme); // each game's spec picks its sound (chiptune, arcade, calm or none)
   if (autostart) sound.startMusic(); else sound.stopMusic();
   postCoinsThisRun = 0;
+  runPosts = [];
+  hideRunReport(runReportEl);
   if (autostart) markRunStart(); else runStart = null;
   updatePostBtn();
 
@@ -720,6 +788,7 @@ function onState(s: EngineState) {
     for (const label of done) showToast(`🎯 Quest complete: ${label}`);
     renderQuests(); // reflect updated progress (not just completions)
     // progression: award XP, surface level-ups + newly-unlocked cosmetics
+    const bestBefore = getMilestones().bestScore; // read before this run updates it
     const prog = applyRun({ score: s.score, level: s.level, postCoins: postCoinsThisRun, streak: getStreak() });
     if (prog.leveledUp) showToast(`⭐ Level ${prog.newLevel}!`);
     for (const c of prog.newlyUnlocked) showToast(`🎁 Unlocked: ${c.name}`);
@@ -727,6 +796,19 @@ function onState(s: EngineState) {
     setOverlay("playagain");
     updatePauseBtn();
     updatePostBtn();
+    // the run report replaces the bare "Play again" button; this run's posts are listed in it
+    hidePostCard();
+    overlayBtn.style.display = "none";
+    renderRunReport(runReportEl, {
+      score: s.score, level: s.level, levelName: s.tally ? levelArc(s.level).name : undefined, seconds: s.elapsed / 1000,
+      bestBefore, xp: prog.xpGained, tally: s.tally, posts: runPosts, personalFeed: postFeed.isPersonal, contestBlocker: postBlocker(),
+    }, {
+      playAgain: () => overlayBtn.click(),
+      close: closeRunReport,
+      enterContest: () => postScoreBtn.click(),
+      openedPost: postOpened,
+      avatar: avatarUrl,
+    });
   }
 }
 

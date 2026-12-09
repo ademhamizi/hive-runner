@@ -6,7 +6,7 @@
 
 import { Application, Container, Graphics, Text } from "pixi.js";
 import type { GameSpec, EntityDef } from "../types/spec.ts";
-import type { EngineState } from "./engineState.ts";
+import { emptyTally, type EngineState } from "./engineState.ts";
 import { Background } from "./Background.ts";
 import { attachAvatar } from "./avatar.ts";
 import { makeHiveLogo } from "./hiveLogo.ts";
@@ -68,7 +68,7 @@ const LEVEL_ARC: { name: string; sub: string }[] = [
   { name: "The Deep Chain", sub: "no machine can follow you here" },
   { name: "The Long Fork", sub: "hold the line" },
 ];
-function levelArc(level: number): { name: string; sub: string } {
+export function levelArc(level: number): { name: string; sub: string } {
   const base = LEVEL_ARC[(level - 1) % LEVEL_ARC.length];
   const loop = Math.floor((level - 1) / LEVEL_ARC.length);
   return loop === 0 ? base : { name: `${base.name} ▾${loop + 1}`, sub: "deeper into the chain" };
@@ -128,6 +128,8 @@ export class RunnerEngine {
   // Ops in the most recent Hive block, which sets how wide the next hazards are. Starts
   // mid-range so the first seconds before a block arrives are not trivially easy.
   private blockOps = 24;
+  private tally = emptyTally();                // the run report's numbers (shared with state.tally)
+  private witnessesSeen = new Set<string>();
 
   private state: EngineState;
   private sx: number;
@@ -205,7 +207,7 @@ export class RunnerEngine {
       // streak and quests) in a game where every hazard is individually clearable, which
       // made death close to unreachable. Bonuses still help; they no longer remove the stakes.
       score: 0, lives: Math.min(MAX_START_LIVES, (spec.rules.lives ?? 3) + bonusLives), level: 1,
-      target: this.targetForLevel(1), caught: 0, elapsed: 0, over: false,
+      target: this.targetForLevel(1), caught: 0, elapsed: 0, over: false, tally: this.tally,
     };
     this.maxLives = this.state.lives;
     const rampParam = spec.rules.difficulty?.param;
@@ -296,7 +298,9 @@ export class RunnerEngine {
       this.magnetTick(f);
       this.moveAndCollide(f);
       this.levelTimeMs += dt;
-      this.scoreExact += (dt / 100) * this.scoreMultiplier * this.perkScoreMult;
+      const timePts = (dt / 100) * this.scoreMultiplier * this.perkScoreMult;
+      this.scoreExact += timePts;
+      this.tally.points.time += timePts;
       this.state.score = Math.floor(this.scoreExact);
       if (this.levelTimeMs >= this.state.target * 1000) this.beginNextLevel();
       this.syncHud();
@@ -333,6 +337,11 @@ export class RunnerEngine {
   // Each real Hive block => a pulse + a floating "block coin"; a big real transfer => a golden whale coin.
   private onNewBlock(info: BlockInfo) {
     this.pulse();
+    // the report's "chain you carried": every real block sealed while you were running
+    const t = this.tally;
+    t.blocks += 1; t.ops += info.opCount; t.lastBlock = info.num;
+    if (!t.firstBlock) t.firstBlock = info.num;
+    if (info.witness) { this.witnessesSeen.add(info.witness); t.witnesses = this.witnessesSeen.size; }
     sound.blockArrived(info.opCount); // the chain's heartbeat: a soft tick pitched by this block's size
     // This block now shapes the next few seconds of obstacles, not just the coin it drops.
     this.blockOps = info.opCount;
@@ -810,6 +819,11 @@ export class RunnerEngine {
         const mult = this.scoreMultiplier * this.perkScoreMult * this.perkCoinMult; // perks apply in Free-play only
         const gained = Math.round(o.value * mult);
         this.scoreExact += o.value * mult;
+        const p = this.tally.points;
+        if (o.chime?.kind === "block") p.blocks += o.value * mult;
+        else if (o.chime?.kind === "whale") p.whales += o.value * mult;
+        else if (o.post) p.posts += o.value * mult;
+        else p.coins += o.value * mult;
         this.state.score = Math.floor(this.scoreExact);
         this.flash(0x6cff8a);
         if (o.special) this.floatPoints(o.gfx.position.x, o.gfx.position.y, `+${gained}`);
