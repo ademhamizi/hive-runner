@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Tests for scripts/indexer-cron.sh. Every path runs against a pretend GitHub (test/fake-gh) and a
+# pretend clock, so no token and no network are needed. Needs bash, flock and timeout (any Linux).
+#
+#   bash scripts/test/indexer-cron.test.sh
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT="${INDEXER_CRON:-$HERE/../indexer-cron.sh}"   # INDEXER_CRON: test another copy
+PASSED=0; FAILED=0; WORLDS=()
+trap 'rm -rf "${WORLDS[@]}"' EXIT
+
+# A fresh world: no state, an active workflow, no runs, a working button, the clock at T.
+world() {
+  W="$(mktemp -d)"; WORLDS+=("$W"); mkdir -p "$W/bin"
+  cp "$HERE/fake-gh" "$W/bin/gh"; chmod +x "$W/bin/gh"
+  printf 'Contest indexer\tactive\n' > "$W/workflows.tsv"
+  : > "$W/runs.tsv"; : > "$W/calls.log"; : > "$W/alerts"; echo ok > "$W/dispatch"
+  echo 'GH_TOKEN=not-a-real-token' > "$W/env"
+  BINPATH="$W/bin:$PATH"
+  T=1800000000
+  echo; echo "== $1"
+}
+
+# One cron tick at time T.   tick [--dry-run | --status]
+tick() {
+  env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
+      HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+      HIVE_RUNNER_ALERT_CMD="cat >> '$W/alerts'" \
+      "$BASH" "$SCRIPT" "$@" > "$W/out" 2> "$W/err"
+  RC=$?
+}
+later()   { T=$(( T + $1 )); }                                   # the clock moves on
+finish()  {  # finish <run id> <seconds it took> <conclusion>: GitHub completes a run
+  awk -F'\t' -v OFS='\t' -v id="$1" -v s="$2" -v c="$3" '$1 == id { $3 = "completed"; $4 = c; $6 = $5 + s } 1' \
+    "$W/runs.tsv" > "$W/runs.new" && mv "$W/runs.new" "$W/runs.tsv"
+}
+st()      { sed -n "s/^$1=//p" "$W/state/state"; }              # a value from the script's state
+presses() { grep -c '^workflow run' "$W/calls.log"; }
+calls()   { wc -l < "$W/calls.log"; }
+is()      { [ "$1" = "$2" ]; }
+has()     { grep -qF -- "$2" "$1"; }
+not()     { ! "$@"; }
+check() {   # check "<what it proves>" <command...>
+  local what="$1"; shift
+  if "$@"; then PASSED=$(( PASSED + 1 )); echo "  ok    $what"
+  else FAILED=$(( FAILED + 1 )); echo "  FAIL  $what"; echo "        last log line: $(tail -n 1 "$W/state/indexer.log" 2>/dev/null)"; fi
+}
+# A full cycle: press, the run takes <seconds>, the next tick sees the ACK, the clock moves to the next press.
+cycle() { tick; local id; id=$(st pending_id); finish "$id" "$1" success; later $(( $1 + 40 )); tick; T=$(st next_due); }
+
+world "A normal cycle: press, ACK, learn the RTT, stay quiet until due"
+tick
+check "the first tick presses the button" is "$(presses)" 1
+check "and keeps run 1001 as the press in flight" is "$(st pending_id)" 1001
+finish 1001 20 success; later 60; tick
+check "the next tick sees the run finished: that is the ACK" has "$W/state/indexer.log" "ack: run 1001 finished in 20s"
+check "the first sample seeds EstimatedRTT = 20s" is "$(st srtt_ms)" 20000
+check "and DevRTT = 10s (half the first sample)" is "$(st rttvar_ms)" 10000
+check "timeout = 20 + max(60, 4×10) = 80s" is "$(st rto)" 80
+before=$(calls); later 60; tick
+check "a tick before the interval makes no GitHub call" is "$(calls)" "$before"
+check "and prints nothing, so cron stays quiet while healthy" is "$(cat "$W/out" "$W/err")" ""
+later 480; tick
+check "10 minutes after the first press, it presses again" is "$(presses)" 2
+check "its log lives in the user's own state folder (no root needed)" test -s "$W/state/indexer.log"
+check "and is private to that user" is "$(stat -c %a "$W/state/indexer.log")" 600
+
+world "The RTT estimator follows the textbook formulas (RFC 6298)"
+cycle 20; cycle 30
+check "after 20s, 30s: EstimatedRTT = 7/8·20 + 1/8·30 = 21.25s" is "$(st srtt_ms)" 21250
+check "DevRTT = 3/4·10 + 1/4·|20 − 30| = 10s" is "$(st rttvar_ms)" 10000
+cycle 12
+check "after 12s: EstimatedRTT = 7/8·21.25 + 1/8·12 = 20.09s" is "$(st srtt_ms)" 20093
+check "DevRTT = 3/4·10 + 1/4·|21.25 − 12| = 9.81s" is "$(st rttvar_ms)" 9812
+check "timeout = 20.09 + max(60, 39.2) = 80s: the 60s tick (G) is the floor" is "$(st rto)" 80
+cycle 903
+check "one slow run (903s, the slowest real run) widens DevRTT to 228s" is "$(st rttvar_ms)" 228085
+check "so the timeout grows to 130.5 + 4·228.1 = 1042s, without a code change" is "$(st rto)" 1042
+
+world "Weak spot 1, carrier sense: a queued or running run means the line is busy"
+printf '900\tschedule\tqueued\t-\t%s\t%s\n' $(( T - 30 )) $(( T - 30 )) > "$W/runs.tsv"
+tick
+check "no press while GitHub's own run is queued" is "$(presses)" 0
+check "and the log says why" has "$W/state/indexer.log" "run 900 (schedule) is queued, the line is busy"
+sed -i 's/\tqueued\t/\tin_progress\t/' "$W/runs.tsv"; later 60; tick
+check "no press while it is running either" is "$(presses)" 0
+finish 900 40 success; later 60; tick
+check "once it is done, it presses" is "$(presses)" 1
+
+world "Weak spot 1, stop-and-wait: never a second press while the first is unacknowledged"
+tick; later 600; tick; later 600; tick
+check "run 1001 stays queued for 20 minutes: still only 1 press" is "$(presses)" 1
+check "and it is reported as late" has "$W/state/indexer.log" "late: run 1001 is still queued after 1200s"
+before=$(calls); later 600; tick
+check "while waiting, a tick only asks about runs: 1 GitHub call" is "$(( $(calls) - before ))" 1
+
+world "Weak spot 2, lock: a second copy leaves at once"
+mkdir -p "$W/state"; flock "$W/state/lock" sleep 3 & sleep 0.5
+tick; wait
+check "with the lock held, the tick skips" has "$W/state/indexer.log" "skip: the previous tick is still running (lock held)"
+check "and does not touch GitHub" is "$(calls)" 0
+
+world "Weak spot 2, timeout: a GitHub call that never answers is cut off"
+echo hang > "$W/dispatch"
+start=$(date +%s); tick; took=$(( $(date +%s) - start ))
+check "the hung call is cut after 2s (took ${took}s in total)" test "$took" -lt 10
+check "it is a failure, with the cause named" has "$W/state/indexer.log" "fail #1: could not press 'Run workflow': GitHub did not answer within 2s"
+check "the next try waits 2 minutes" is "$(st next_due)" $(( T + 120 ))
+
+world "Lost press: timeout, retransmission, Karn's rule"
+echo lost > "$W/dispatch"
+tick; later 60; tick
+check "inside the timeout it just waits" is "$(st fails)" 0
+later 300; tick
+check "after the 300s timeout the press is declared lost" has "$W/state/indexer.log" "lost: no run appeared within 300s of the press"
+check "the timer doubles (RFC 6298 §5.5): 600s" is "$(st rto)" 600
+check "the next press is marked as a retransmission" is "$(st retried)" 1
+echo ok > "$W/dispatch"; later 120; tick
+id=$(st pending_id); finish "$id" 25 success; later 60; tick
+check "the retransmitted press is acknowledged" has "$W/state/indexer.log" "ack: run $id finished in 25s; no RTT sample (Karn's rule"
+check "Karn's rule: its time is not used as an RTT sample" is "$(st srtt_ms)" 0
+check "the failure count resets after the ACK" is "$(st fails)" 0
+
+world "NAK: a run that fails counts as a failure"
+tick; finish 1001 15 failure; later 60; tick
+check "the failed run is a NAK, with its link" has "$W/state/indexer.log" "nak: run 1001 ended 'failure' (https://github.com/hdev-core/hive-runner/actions/runs/1001)"
+check "counted as failure #1" is "$(st fails)" 1
+
+world "Weak spot 3, expired token: back off, alert a human once, report recovery"
+echo 'fail:HTTP 401: Bad credentials (https://api.github.com/repos/hdev-core/hive-runner/actions/workflows)' > "$W/dispatch"
+tick; w1=$(( $(st next_due) - T )); T=$(st next_due)
+tick; w2=$(( $(st next_due) - T )); T=$(st next_due)
+tick
+check "the cause is named in plain words" has "$W/state/indexer.log" "the token was rejected (expired or revoked?)"
+check "retries back off: 2 minutes, then 4" is "$w1 $w2" "120 240"
+check "after 3 failures in a row, a human is alerted" has "$W/alerts" "3 failures in a row, so the leaderboard is not updating"
+check "the alert is also printed, so cron's MAILTO emails it" has "$W/err" "3 failures in a row"
+T=$(st next_due); tick
+check "a 4th failure does not alert again" is "$(wc -l < "$W/alerts")" 1
+echo ok > "$W/dispatch"; T=$(st next_due); tick; finish "$(st pending_id)" 20 success; later 60; tick
+check "when it works again, a 'recovered' message" has "$W/alerts" "recovered: run"
+check "two messages in total, not one every minute" is "$(wc -l < "$W/alerts")" 2
+
+world "Weak spot 5, keepalive: GitHub disabled the workflow after 60 quiet days"
+printf 'Contest indexer\tdisabled_inactivity\n' > "$W/workflows.tsv"
+tick
+check "it switches the workflow back on" grep -q '^workflow enable' "$W/calls.log"
+check "tells a human it did" has "$W/alerts" "re-enabled 'Contest indexer'"
+check "and carries on with the press" is "$(presses)" 1
+
+world "Weak spot 5, but a person disabled the workflow on purpose"
+printf 'Contest indexer\tdisabled_manually\n' > "$W/workflows.tsv"
+tick
+check "it does not switch it back on" not grep -q '^workflow enable' "$W/calls.log"
+check "and does not press" is "$(presses)" 0
+check "a person's decision is not an error: no failure counted" is "$(st fails)" 0
+
+world "Older gh that does not report the run id: match the run by time"
+echo ok-no-url > "$W/dispatch"; tick
+check "the press is kept with an unknown id" is "$(st pending_id)" 0
+finish 1001 18 success; later 60; tick
+check "the run is matched by time and acknowledged" has "$W/state/indexer.log" "ack: run 1001 finished in 18s"
+
+world "Missing pieces are named, not hidden"
+: > "$W/env"; tick
+check "no token: says where it belongs" has "$W/state/indexer.log" "GH_TOKEN is not set; put it in $W/env"
+world "Missing gh"
+mkdir "$W/nogh"; for t in date flock timeout mkdir cat mv wc tr cut sh sed; do ln -s "$(command -v "$t")" "$W/nogh/$t"; done
+BINPATH="$W/nogh"; tick
+check "no gh: says how to get it" has "$W/state/indexer.log" "gh is not installed: https://cli.github.com"
+world "Workflow name is wrong"
+printf 'Something else\tactive\n' > "$W/workflows.tsv"; tick
+check "says the workflow was not found" has "$W/state/indexer.log" "no workflow named 'Contest indexer' in hdev-core/hive-runner"
+
+world "--dry-run does every check but changes nothing"
+tick --dry-run
+check "it says it would press" has "$W/out" "dry-run: every check passed; would press 'Run workflow' on hdev-core/hive-runner"
+check "but never presses" is "$(presses)" 0
+check "and writes no state" test ! -f "$W/state/state"
+
+world "--status shows what it has learnt"
+cycle 20; later 30; tick --status
+check "EstimatedRTT, DevRTT and timeout are shown" has "$W/out" "EstimatedRTT    20.0s, DevRTT 10.0s"
+sed 's/^/        /' "$W/out"
+
+echo
+echo "$PASSED passed, $FAILED failed"
+[ "$FAILED" = 0 ]

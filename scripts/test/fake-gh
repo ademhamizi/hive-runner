@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# A pretend `gh` for testing indexer-cron.sh: no token, no network. It plays GitHub from files in
+# $FAKE_GH_DIR, which each test edits to stage a situation:
+#   runs.tsv       what `gh run list` returns, already in the script's tab-separated format
+#   workflows.tsv  name<TAB>state lines for `gh workflow list`
+#   dispatch       what `gh workflow run` does: ok | ok-no-url | lost | hang | fail:<error text>
+#   calls.log      every call is appended here, so tests can check what was (or wasn't) asked
+set -u
+d="${FAKE_GH_DIR:?FAKE_GH_DIR is not set}"
+echo "$*" >> "$d/calls.log"
+now="${HIVE_RUNNER_NOW:-$(date +%s)}"
+
+case "$1 ${2:-}" in
+  "run list")      cat "$d/runs.tsv" ;;
+  "workflow list") cat "$d/workflows.tsv" ;;
+  "workflow enable")
+    sed -i 's/\tdisabled_inactivity$/\tactive/' "$d/workflows.tsv"
+    echo "✓ Enabled Contest indexer" ;;
+  "workflow run")
+    mode="$(cat "$d/dispatch")"
+    case "$mode" in
+      hang)   exec sleep 30 ;;                      # GitHub never answers (far longer than the test timeout)
+      fail:*) echo "${mode#fail:}" >&2; exit 1 ;;   # GitHub refuses, with this error text
+      ok|ok-no-url|lost)
+        id=$(( $(cat "$d/next_id" 2>/dev/null || echo 1000) + 1 )); echo "$id" > "$d/next_id"
+        if [ "$mode" != lost ]; then                # lost: GitHub says yes, but no run ever appears
+          { printf '%s\tworkflow_dispatch\tqueued\t-\t%s\t%s\n' "$id" "$now" "$now"; cat "$d/runs.tsv"; } > "$d/runs.new"
+          mv "$d/runs.new" "$d/runs.tsv"
+        fi
+        echo "✓ Created workflow_dispatch event for indexer.yml at main"
+        if [ "$mode" = ok ]; then echo "  https://github.com/hdev-core/hive-runner/actions/runs/$id"; fi ;;
+      *) echo "fake gh: unknown dispatch mode '$mode'" >&2; exit 2 ;;
+    esac ;;
+  *) echo "fake gh: unsupported call: $*" >&2; exit 2 ;;
+esac

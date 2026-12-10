@@ -1,70 +1,363 @@
 #!/usr/bin/env bash
-# Trigger the Hive Runner contest indexer from outside GitHub.
+# Trigger the Hive Runner contest indexer from a machine we control, reliably.
 #
 # WHY THIS EXISTS
-# The workflow asks for every 15 minutes via `schedule:`, but GitHub runs scheduled
-# workflows best-effort and deprioritises low-activity free repos. Measured over 8
-# consecutive runs in October 2026 the real gaps were 2.9-7.5 hours, averaging 5.5 — about
-# a 20x shortfall. A player posts a score and sees nothing for half a day, which makes the
-# project's headline feature feel broken even when every component works.
+# The workflow asks GitHub for a run every 15 minutes (`schedule:`), but GitHub runs scheduled
+# workflows best-effort and deprioritises low-activity free repos. Measured on 2026-12-10 over the
+# previous 30 days: 88 runs, 8.1 hours apart on average, 25.6 hours at worst. A player posts a score
+# and sees nothing for most of a day. `workflow_dispatch` (the "Run workflow" button) is
+# user-initiated and is not throttled the same way, so pressing it from an always-on box gives a
+# cadence we can rely on.
 #
-# `workflow_dispatch` is a USER-INITIATED event and is not throttled the same way, so
-# triggering it from a machine you control gives a cadence you can actually rely on.
+# HOW IT STAYS RELIABLE: TCP'S IDEAS, APPLIED TO ONE BUTTON
+# Pressing the button is a request sent across a network that can lose it, so it is treated like one.
+#   - Stop-and-wait: at most one press in flight. The next is sent only after the last one is
+#     acknowledged, and never while any indexer run is queued or running ("carrier sense").
+#   - ACK: a press counts as delivered only when its run appears and finishes successfully.
+#     A run that fails is a NAK.
+#   - Adaptive timeout: how long to wait for that ACK is learnt from real run times with TCP's
+#     estimator (RFC 6298): EstimatedRTT, DevRTT, Timeout = EstimatedRTT + max(G, 4·DevRTT).
+#   - Retransmission with exponential backoff: a lost or failed press is retried after
+#     2, 4, 8, 16, 32, then every 60 minutes, so a GitHub outage is not hammered.
+#   - Karn's rule: a retransmitted press gives no RTT sample (we can't tell which press it answers).
+#   - Give up loudly: after HIVE_RUNNER_ALERT_AFTER failures in a row a human is told, once,
+#     and told again when it recovers.
+#   - Keepalive: if GitHub switched the workflow off for inactivity, it is switched back on.
 #
-# INSTALL (any always-on box with bash, cron and gh)
+# INSTALL (any always-on Linux box with bash, flock, timeout, cron and gh; no root needed)
 #
-#   1. Create a fine-grained PAT at https://github.com/settings/personal-access-tokens
-#      - Repository access: only `hdev-core/hive-runner`
+#   1. Create a fine-grained token at https://github.com/settings/personal-access-tokens
+#      - Repository access: only hdev-core/hive-runner
 #      - Permissions: Actions → Read and write. Nothing else.
-#      - Set an expiry you will actually remember to rotate.
+#      - Set an expiry. When it lapses, this script alerts you rather than failing silently.
 #
-#   2. Put it somewhere only your user can read:
+#   2. Put it somewhere only this user can read:
 #        install -m 600 /dev/null ~/.hive-runner-indexer.env
 #        echo 'GH_TOKEN=github_pat_...' > ~/.hive-runner-indexer.env
 #
-#   3. Install this script and add the cron entry:
-#        crontab -e
-#        */10 * * * * /path/to/indexer-cron.sh >> /var/log/hive-runner-indexer.log 2>&1
+#   3. Check it by hand first. This does every check but does not press the button:
+#        /path/to/indexer-cron.sh --dry-run
 #
-# The workflow declares `concurrency: group: indexer, cancel-in-progress: false`, so an
-# overlapping trigger queues rather than stacking. Even so this script skips a trigger when
-# a run is already active, to keep the Actions history readable.
+#   4. crontab -e   (as that same ordinary user)
+#        MAILTO=you@example.com
+#        * * * * * /path/to/indexer-cron.sh
+#
+#      It wakes every minute but presses the button only every HIVE_RUNNER_INTERVAL seconds. Most
+#      minutes it reads one small file and exits, with no network call. The one-minute tick is the
+#      clock that lets it notice a lost press quickly. It prints nothing unless a human is needed,
+#      so cron emails you exactly the alerts. Its own log is ~/.local/state/hive-runner/indexer.log;
+#      `indexer-cron.sh --status` shows what it has learnt.
+#
+# SETTINGS (environment variables, all optional)
+#   HIVE_RUNNER_REPO          hdev-core/hive-runner
+#   HIVE_RUNNER_WORKFLOW      Contest indexer
+#   HIVE_RUNNER_ENV           ~/.hive-runner-indexer.env     the file that sets GH_TOKEN
+#   HIVE_RUNNER_STATE_DIR     ~/.local/state/hive-runner     log, state and lock live here
+#   HIVE_RUNNER_INTERVAL      600   seconds between presses
+#   HIVE_RUNNER_ALERT_AFTER   3     failures in a row before a human is told
+#   HIVE_RUNNER_ALERT_CMD     (none) a second alert channel: a command that reads the message on
+#                             stdin, e.g. `mail -s hive-runner you@example.com` or a curl to a bot
+#   HIVE_RUNNER_CALL_TIMEOUT  30    seconds any single GitHub call may take
+#
+# USAGE   indexer-cron.sh             one tick (what cron runs)
+#         indexer-cron.sh --dry-run   every check, but no press, no re-enable, no state change
+#         indexer-cron.sh --status    what it knows: in-flight press, RTT estimate, timeout, failures
 
 set -euo pipefail
+umask 077   # the state, log and lock are this user's business only
 
 REPO="${HIVE_RUNNER_REPO:-hdev-core/hive-runner}"
 WORKFLOW="${HIVE_RUNNER_WORKFLOW:-Contest indexer}"
 ENV_FILE="${HIVE_RUNNER_ENV:-$HOME/.hive-runner-indexer.env}"
+STATE_DIR="${HIVE_RUNNER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/hive-runner}"
+INTERVAL="${HIVE_RUNNER_INTERVAL:-600}"
+ALERT_AFTER="${HIVE_RUNNER_ALERT_AFTER:-3}"
+ALERT_CMD="${HIVE_RUNNER_ALERT_CMD:-}"
+CALL_TIMEOUT="${HIVE_RUNNER_CALL_TIMEOUT:-30}"
 
-log() { printf '%s  %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$*"; }
+# Timer bounds, in seconds. G is RFC 6298's clock granularity: we look once a minute, so a timeout
+# finer than one tick means nothing. RTO_MAX is the workflow's own limit (timeout-minutes: 20).
+G=60
+RTO_INITIAL=300      # before the first real sample, wait 5 minutes for an ACK
+RTO_MAX=1200
+BACKOFF_MAX=3600     # retries never wait longer than an hour
+CLOCK_SLACK=120      # tolerance between this box's clock and GitHub's when matching runs by time
 
+STATE_FILE="$STATE_DIR/state"
+LOG_FILE="$STATE_DIR/indexer.log"
+LOCK_FILE="$STATE_DIR/lock"
+ERR_FILE="$STATE_DIR/gh.err"
+
+export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1   # gh must never wait for input or chat
+
+case "${1:-}" in
+  "")        MODE=tick ;;
+  --dry-run) MODE=dry-run ;;
+  --status)  MODE=status ;;
+  *) echo "usage: indexer-cron.sh [--dry-run | --status]" >&2; exit 2 ;;
+esac
+
+# --- state: survives between ticks in a small key=value file --------------------------------------
+# Times are Unix seconds. RTT values are milliseconds, so the averages keep their fractions while
+# using whole-number maths only (the same trick early TCP implementations used).
+S_pending_since=0      # when the unacknowledged press was sent (0 = nothing in flight)
+S_pending_id=0         # its run id, when gh reported it (0 = unknown, match by time instead)
+S_retried=0            # 1 if that press is a retransmission (Karn's rule: no RTT sample)
+S_srtt_ms=0            # EstimatedRTT (0 = no sample yet)
+S_rttvar_ms=0          # DevRTT
+S_rto=$RTO_INITIAL     # current timeout
+S_next_due=0           # earliest time the next press may be sent
+S_fails=0              # failures in a row
+S_alerted=0            # 1 while a human has been told and it has not recovered yet
+S_last_ack=0           # when a run was last acknowledged
+KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due fails alerted last_ack"
+
+load_state() {
+  [ -f "$STATE_FILE" ] || return 0
+  local k v
+  while IFS='=' read -r k v; do
+    case " $KEYS " in
+      *" $k "*) if [[ "$v" =~ ^[0-9]+$ ]]; then printf -v "S_$k" '%s' "$v"; fi ;;
+    esac
+  done < "$STATE_FILE"
+}
+
+save_state() {
+  if [ "$MODE" = dry-run ]; then return 0; fi
+  local k var
+  for k in $KEYS; do var="S_$k"; echo "$k=${!var}"; done > "$STATE_FILE.tmp"
+  mv -f "$STATE_FILE.tmp" "$STATE_FILE"   # a rename is atomic: a crash never leaves half a state
+}
+
+# --- output ----------------------------------------------------------------------------------------
+log() {
+  local line
+  line="$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)  $*"
+  echo "$line" >> "$LOG_FILE"
+  if [ "$MODE" = dry-run ] || [ -t 1 ]; then echo "$line"; fi   # cron sees nothing: no tty
+}
+
+alert() {
+  log "ALERT: $*"
+  if [ "$MODE" = dry-run ]; then return 0; fi
+  echo "hive-runner indexer: $*" >&2          # cron emails anything printed (set MAILTO)
+  if [ -n "$ALERT_CMD" ]; then
+    if ! printf 'hive-runner indexer: %s\n' "$*" | timeout -k 5 "$CALL_TIMEOUT" sh -c "$ALERT_CMD"; then
+      log "warning: HIVE_RUNNER_ALERT_CMD failed"
+    fi
+  fi
+}
+
+secs() { printf '%d.%ds' $(( $1 / 1000 )) $(( $1 % 1000 / 100 )); }   # 21250 ms -> 21.2s
+
+# A failed tick: count it, back off exponentially, tell a human once at the threshold, stop here.
+fail() {
+  local n wait
+  S_fails=$(( S_fails + 1 ))
+  n=$S_fails; if [ "$n" -gt 6 ]; then n=6; fi
+  wait=$(( 60 << n )); if [ "$wait" -gt "$BACKOFF_MAX" ]; then wait=$BACKOFF_MAX; fi
+  S_next_due=$(( NOW + wait ))
+  log "fail #$S_fails: $1; next try in $(( wait / 60 )) min"
+  if [ "$S_fails" -ge "$ALERT_AFTER" ] && [ "$S_alerted" = 0 ]; then
+    S_alerted=1
+    alert "$S_fails failures in a row, so the leaderboard is not updating. Latest: $1"
+  fi
+  save_state
+  exit 1
+}
+
+# --- talking to GitHub -----------------------------------------------------------------------------
+# Every call has a deadline, so a hung network can never leave a stuck copy behind.
+GH_OUT=""; GH_ERR=""; GH_RC=0
+gh_call() {
+  GH_RC=0
+  GH_OUT="$(timeout -k 5 "$CALL_TIMEOUT" gh "$@" 2> "$ERR_FILE")" || GH_RC=$?
+  GH_ERR="$(cat "$ERR_FILE" 2>/dev/null || true)"
+  return "$GH_RC"
+}
+
+# Turn gh's error text into the likely cause and what to do about it.
+explain() {
+  local text="$GH_ERR $GH_OUT"
+  if [ "$GH_RC" = 124 ] || [ "$GH_RC" = 137 ]; then echo "GitHub did not answer within ${CALL_TIMEOUT}s"; return 0; fi
+  case "$text" in
+    *"HTTP 401"*|*"Bad credentials"*)
+      echo "the token was rejected (expired or revoked?); put a new one in $ENV_FILE" ;;
+    *"HTTP 403"*|*"Resource not accessible"*|*"rate limit"*)
+      echo "the token may not act on $REPO (it needs Actions: read and write), or GitHub is rate-limiting" ;;
+    *"HTTP 404"*|*"Not Found"*|*"could not find"*|*"Could not resolve"*)
+      echo "repo or workflow not found; check HIVE_RUNNER_REPO and HIVE_RUNNER_WORKFLOW" ;;
+    *) echo "gh exited $GH_RC: $(printf '%s' "$text" | tr '\n' ' ' | cut -c1-200)" ;;
+  esac
+}
+
+# Recent runs, newest first, one per line: id  event  status  conclusion  created  updated
+RUNS=""; HAVE_RUNS=0
+RUNS_JQ='.[] | [.databaseId, .event, .status, (if (.conclusion // "") == "" then "-" else .conclusion end), (.createdAt | fromdateiso8601), (.updatedAt | fromdateiso8601)] | @tsv'
+get_runs() {
+  if [ "$HAVE_RUNS" = 1 ]; then return 0; fi
+  if ! gh_call run list --repo "$REPO" --workflow "$WORKFLOW" --limit 20 \
+         --json databaseId,event,status,conclusion,createdAt,updatedAt --jq "$RUNS_JQ"; then
+    fail "could not list runs: $(explain)"
+  fi
+  RUNS="$GH_OUT"; HAVE_RUNS=1
+}
+
+# The run our in-flight press created: by id when gh told us, otherwise the newest
+# workflow_dispatch run created after the press.
+find_pending_run() {
+  R_id=""; R_status=""; R_conclusion=""; R_created=0; R_updated=0
+  local id event status conclusion created updated
+  while IFS=$'\t' read -r id event status conclusion created updated; do
+    if [ -z "$id" ]; then continue; fi
+    if { [ "$S_pending_id" != 0 ] && [ "$id" = "$S_pending_id" ]; } ||
+       { [ "$S_pending_id" = 0 ] && [ "$event" = workflow_dispatch ] && [ "$created" -ge $(( S_pending_since - CLOCK_SLACK )) ]; }; then
+      R_id=$id; R_status=$status; R_conclusion=$conclusion; R_created=$created; R_updated=$updated
+      return 0
+    fi
+  done <<< "$RUNS"
+}
+
+# TCP's retransmission-timeout estimator (RFC 6298; Kurose & Ross §3.5.3), in whole milliseconds:
+#   DevRTT       = 3/4 · DevRTT       + 1/4 · |EstimatedRTT − SampleRTT|     (β = 1/4)
+#   EstimatedRTT = 7/8 · EstimatedRTT + 1/8 · SampleRTT                     (α = 1/8)
+#   Timeout      = EstimatedRTT + max(G, 4 · DevRTT), at most RTO_MAX
+# The first sample seeds EstimatedRTT = SampleRTT and DevRTT = SampleRTT / 2, as the RFC says.
+update_rtt() {
+  local sample=$(( $1 * 1000 )) diff spread
+  if [ "$S_srtt_ms" = 0 ]; then
+    S_srtt_ms=$sample; S_rttvar_ms=$(( sample / 2 ))
+  else
+    diff=$(( S_srtt_ms - sample )); if [ "$diff" -lt 0 ]; then diff=$(( -diff )); fi
+    S_rttvar_ms=$(( (3 * S_rttvar_ms + diff) / 4 ))   # uses the old EstimatedRTT, as the RFC orders it
+    S_srtt_ms=$(( (7 * S_srtt_ms + sample) / 8 ))
+  fi
+  spread=$(( 4 * S_rttvar_ms )); if [ "$spread" -lt $(( G * 1000 )) ]; then spread=$(( G * 1000 )); fi
+  S_rto=$(( (S_srtt_ms + spread) / 1000 )); if [ "$S_rto" -gt "$RTO_MAX" ]; then S_rto=$RTO_MAX; fi
+}
+
+print_status() {
+  local inflight="no" rtt="no sample yet" next="now" ack="never" alerted=""
+  if [ "$S_pending_since" != 0 ]; then inflight="yes, sent $(( NOW - S_pending_since ))s ago"; fi
+  if [ "$S_srtt_ms" != 0 ]; then rtt="$(secs "$S_srtt_ms"), DevRTT $(secs "$S_rttvar_ms")"; fi
+  if [ "$S_next_due" -gt "$NOW" ]; then next="in $(( S_next_due - NOW ))s"; fi
+  if [ "$S_last_ack" != 0 ]; then ack="$(( (NOW - S_last_ack) / 60 )) min ago"; fi
+  if [ "$S_alerted" = 1 ]; then alerted=" (a human has been alerted)"; fi
+  echo "repo            $REPO, workflow \"$WORKFLOW\""
+  echo "press in flight $inflight"
+  echo "EstimatedRTT    $rtt"
+  echo "timeout         ${S_rto}s"
+  echo "failures        $S_fails in a row$alerted"
+  echo "next press      $next"
+  echo "last ACK        $ack"
+  echo "log             $LOG_FILE"
+}
+
+# --- one tick --------------------------------------------------------------------------------------
+mkdir -p "$STATE_DIR"
+NOW="${HIVE_RUNNER_NOW:-$(date -u +%s)}"   # HIVE_RUNNER_NOW lets the tests set the clock
+
+if [ "$MODE" = status ]; then load_state; print_status; exit 0; fi
+
+# 1. One copy at a time: if the previous tick is still busy (say a slow GitHub), this one leaves.
+if ! command -v flock >/dev/null 2>&1; then load_state; fail "flock is not installed (package util-linux)"; fi
+exec 9> "$LOCK_FILE"
+if ! flock -n 9; then log "skip: the previous tick is still running (lock held)"; exit 0; fi
+load_state
+
+# 2. The common case: nothing in flight and not due yet. No network, no log line, done.
+if [ "$MODE" = tick ] && [ "$S_pending_since" = 0 ] && [ "$NOW" -lt "$S_next_due" ]; then exit 0; fi
+
+if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 1048576 ]; then mv -f "$LOG_FILE" "$LOG_FILE.1"; fi
+
+# 3. Credentials and tools.
 # shellcheck disable=SC1090
-[ -f "$ENV_FILE" ] && . "$ENV_FILE"
-
-if [ -z "${GH_TOKEN:-}" ]; then
-  log "ERROR: GH_TOKEN is not set. Expected it in $ENV_FILE — see the header of this script."
-  exit 1
-fi
+if [ -f "$ENV_FILE" ]; then . "$ENV_FILE"; fi
+if [ -z "${GH_TOKEN:-}" ]; then fail "GH_TOKEN is not set; put it in $ENV_FILE (see this script's header)"; fi
 export GH_TOKEN
+if ! command -v gh >/dev/null 2>&1; then fail "gh is not installed: https://cli.github.com"; fi
 
-if ! command -v gh >/dev/null 2>&1; then
-  log "ERROR: gh is not on PATH. https://cli.github.com"
-  exit 1
+# 4. A press is in flight: wait for its ACK (stop-and-wait), or declare it lost after the timeout.
+if [ "$S_pending_since" != 0 ]; then
+  get_runs
+  find_pending_run
+  waited=$(( NOW - S_pending_since ))
+  if [ -z "$R_id" ]; then
+    if [ "$waited" -le "$S_rto" ]; then
+      if [ "$MODE" = dry-run ]; then log "dry-run: the last press is still waiting for its run (${waited}s)"; fi
+      exit 0
+    fi
+    # Timeout and no run at all: the press was lost. Double the timer (RFC 6298 §5.5) and retransmit.
+    lost_after=$S_rto
+    S_pending_since=0; S_pending_id=0; S_retried=1
+    S_rto=$(( S_rto * 2 )); if [ "$S_rto" -gt "$RTO_MAX" ]; then S_rto=$RTO_MAX; fi
+    fail "lost: no run appeared within ${lost_after}s of the press; will press again"
+  elif [ "$R_status" != completed ]; then
+    if [ "$waited" -gt "$S_rto" ]; then log "late: run $R_id is still $R_status after ${waited}s (timeout ${S_rto}s)"; fi
+    exit 0   # alive but not finished: pressing again would only queue a duplicate
+  elif [ "$R_conclusion" = success ]; then
+    took=$(( R_updated - R_created ))
+    if [ "$S_retried" = 1 ]; then
+      note="no RTT sample (Karn's rule: it answers a retransmitted press)"
+    else
+      if [ "$took" -gt 0 ]; then update_rtt "$took"; fi
+      note="EstimatedRTT $(secs "$S_srtt_ms"), DevRTT $(secs "$S_rttvar_ms"), timeout now ${S_rto}s"
+    fi
+    log "ack: run $R_id finished in ${took}s; $note"
+    if [ "$S_alerted" = 1 ]; then alert "recovered: run $R_id finished fine after $S_fails failure(s) in a row"; fi
+    S_fails=0; S_alerted=0; S_retried=0; S_pending_since=0; S_pending_id=0; S_last_ack=$NOW
+    save_state
+  else
+    S_pending_since=0; S_pending_id=0
+    fail "nak: run $R_id ended '$R_conclusion' (https://github.com/$REPO/actions/runs/$R_id)"
+  fi
 fi
 
-# Already running? Leave it alone — a queued duplicate tells us nothing and clutters the log.
-active="$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --status in_progress --limit 1 --json databaseId --jq 'length' 2>/dev/null || echo 0)"
-if [ "$active" != "0" ]; then
-  log "skip: a run is already in progress"
-  exit 0
-fi
+if [ "$MODE" = tick ] && [ "$NOW" -lt "$S_next_due" ]; then exit 0; fi
 
-if gh workflow run "$WORKFLOW" --repo "$REPO" >/dev/null 2>&1; then
-  log "triggered $WORKFLOW on $REPO"
-else
-  # Non-zero exit here is usually an expired token, a revoked scope, or the workflow being
-  # disabled by GitHub after 60 days of repo inactivity. Say so rather than failing silently.
-  log "ERROR: could not trigger $WORKFLOW on $REPO — check the token's Actions scope and expiry,"
-  log "       and that the workflow is not disabled (gh workflow list --repo $REPO)"
-  exit 1
+# 5. Keepalive. GitHub switches workflows off after 60 days without repo activity, the way an idle
+#    TCP connection gets dropped. Nobody chose that, so switch it back on and say so. If a person
+#    disabled it, leave it off: that was a decision.
+if ! gh_call workflow list --all --repo "$REPO" --json name,state --jq '.[] | [.name, .state] | @tsv'; then
+  fail "could not read the workflow's state: $(explain)"
 fi
+wf_state=missing
+while IFS=$'\t' read -r name state; do
+  if [ "$name" = "$WORKFLOW" ]; then wf_state=$state; fi
+done <<< "$GH_OUT"
+case "$wf_state" in
+  active) ;;
+  disabled_inactivity)
+    if [ "$MODE" = dry-run ]; then
+      log "dry-run: would re-enable '$WORKFLOW' (GitHub disabled it for inactivity)"
+    elif gh_call workflow enable "$WORKFLOW" --repo "$REPO"; then
+      alert "re-enabled '$WORKFLOW': GitHub had disabled it after 60 days without repo activity"
+    else
+      fail "could not re-enable '$WORKFLOW': $(explain)"
+    fi ;;
+  disabled_manually)
+    log "skip: '$WORKFLOW' was disabled by a person on GitHub; leaving it off"
+    S_next_due=$(( NOW + INTERVAL )); save_state; exit 0 ;;
+  missing) fail "no workflow named '$WORKFLOW' in $REPO" ;;
+  *) fail "workflow '$WORKFLOW' is '$wf_state' on GitHub" ;;
+esac
+
+# 6. Carrier sense: listen before talking. Any run still queued or running (ours or GitHub's own
+#    schedule) means the line is busy; try again next tick.
+get_runs
+while IFS=$'\t' read -r id event status conclusion created updated; do
+  if [ -n "$id" ] && [ "$status" != completed ]; then
+    log "skip: run $id ($event) is $status, the line is busy"
+    exit 0
+  fi
+done <<< "$RUNS"
+
+# 7. Send: press the button, and wait for the ACK on later ticks.
+if [ "$MODE" = dry-run ]; then log "dry-run: every check passed; would press 'Run workflow' on $REPO"; exit 0; fi
+if ! gh_call workflow run "$WORKFLOW" --repo "$REPO"; then fail "could not press 'Run workflow': $(explain)"; fi
+run_id=0
+if [[ "$GH_OUT $GH_ERR" =~ /actions/runs/([0-9]+) ]]; then run_id="${BASH_REMATCH[1]}"; fi
+S_pending_since=$NOW; S_pending_id=$run_id; S_next_due=$(( NOW + INTERVAL ))
+label="run id not reported, will match by time"; if [ "$run_id" != 0 ]; then label="run $run_id"; fi
+log "sent: pressed 'Run workflow' ($label); waiting for its ACK, timeout ${S_rto}s"
+save_state

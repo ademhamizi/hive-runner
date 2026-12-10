@@ -19,24 +19,49 @@ basis. Measured in October 2026, runs were 3 to 9 hours apart. A posted score th
 to appear, and the game tells players so.
 
 Measured again on 2026-10-14 across 8 consecutive runs: gaps of 2.9 to 7.5 hours, averaging 5.5 —
-roughly a 20x shortfall against the requested cadence.
+roughly a 20x shortfall against the requested cadence. On 2026-12-10, over the previous 30 days:
+88 runs, 8.1 hours apart on average, 25.6 hours at worst. It is getting worse, not better.
 
 The `schedule:` cron was moved off the quarter hour (`7,22,37,52` rather than `*/15`) because almost
 every cron on GitHub is written `*/15` or `*/5`, so :00 :15 :30 :45 are the most contended slots on
 the platform. That is a mitigation, not a fix — scheduled events are best-effort by design.
 
 For a cadence you can rely on, trigger `workflow_dispatch` from a machine you control. That event is
-user-initiated and is not throttled the same way. Use **`scripts/indexer-cron.sh`**, which keeps the
-token out of the crontab, skips a trigger when a run is already active, and reports the usual causes
-of failure (expired token, missing Actions scope, workflow disabled after 60 days of repo inactivity)
-rather than failing silently:
+user-initiated and is not throttled the same way. Use **`scripts/indexer-cron.sh`**. It treats each
+press of "Run workflow" like a message on an unreliable network, borrowing TCP's answers:
+
+- **Stop-and-wait with an ACK.** One press in flight at a time; it counts as delivered only when its
+  run finishes successfully. No press while any run is queued or running.
+- **A timeout learnt from real run times** (RFC 6298: EstimatedRTT, DevRTT,
+  timeout = EstimatedRTT + max(60 s, 4·DevRTT)). A press whose run never appears is declared lost
+  and retried.
+- **Exponential backoff** on failure (2, 4, 8 … 60 min), and **one alert** after 3 failures in a row
+  (an expired token, a missing Actions scope, GitHub down), then one "recovered" message.
+- **A lock and a time limit on every GitHub call**, so copies can't pile up.
+- **Keepalive:** a workflow GitHub disabled after 60 days of repo inactivity is switched back on (with
+  an alert); one a person disabled is left off.
+
+Install, as an ordinary user (no root):
 
 ```
-*/10 * * * * /path/to/indexer-cron.sh >> /var/log/hive-runner-indexer.log 2>&1
+# 1. a fine-grained token, only hdev-core/hive-runner, Actions: read and write, nothing else
+install -m 600 /dev/null ~/.hive-runner-indexer.env
+echo 'GH_TOKEN=github_pat_...' > ~/.hive-runner-indexer.env
+
+# 2. check it: every step except the press
+scripts/indexer-cron.sh --dry-run
+
+# 3. crontab -e
+MAILTO=you@example.com
+* * * * * /path/to/indexer-cron.sh
 ```
 
-Install notes, including the exact token scope, are in the script's header. Runs are serialised by the
-workflow's concurrency group, so an overlapping trigger queues rather than stacking.
+The script wakes every minute but presses only every `HIVE_RUNNER_INTERVAL` seconds (600 by default);
+most minutes it reads one small file and exits without a network call. It prints nothing unless a human
+is needed, so cron's `MAILTO` delivers exactly the alerts (`HIVE_RUNNER_ALERT_CMD` adds another channel).
+Its log and state live in `~/.local/state/hive-runner/`; `indexer-cron.sh --status` shows what it has
+learnt. All settings are in the script's header. Tests: `bash scripts/test/indexer-cron.test.sh` (any
+Linux; a pretend GitHub, so no token or network needed).
 
 ### Why this matters more than it looks
 
