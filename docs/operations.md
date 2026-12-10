@@ -35,7 +35,7 @@ press of "Run workflow" like a message on an unreliable network, borrowing TCP's
 - **A timeout learnt from real run times** (RFC 6298: EstimatedRTT, DevRTT,
   timeout = EstimatedRTT + max(60 s, 4·DevRTT)). A press whose run never appears is declared lost
   and retried.
-- **Exponential backoff** on failure (2, 4, 8 … 60 min), and **one alert** after 3 failures in a row
+- **Exponential backoff** on failure (2, 4, 8 min, then every 10 min), and **one alert** after 3 failures in a row
   (an expired token, a missing Actions scope, GitHub down), then one "recovered" message.
 - **A lock and a time limit on every GitHub call**, so copies can't pile up.
 - **Keepalive:** a workflow GitHub disabled after 60 days of repo inactivity is switched back on (with

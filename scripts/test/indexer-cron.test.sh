@@ -137,6 +137,7 @@ check "after 3 failures in a row, a human is alerted" has "$W/alerts" "3 failure
 check "the alert is also printed, so cron's MAILTO emails it" has "$W/err" "3 failures in a row"
 T=$(st next_due); tick
 check "a 4th failure does not alert again" is "$(wc -l < "$W/alerts")" 1
+check "and the wait stops growing at the normal 10 minutes" is "$(( $(st next_due) - T ))" 600
 echo ok > "$W/dispatch"; T=$(st next_due); tick; finish "$(st pending_id)" 20 success; later 60; tick
 check "when it works again, a 'recovered' message" has "$W/alerts" "recovered: run"
 check "two messages in total, not one every minute" is "$(wc -l < "$W/alerts")" 2
@@ -171,6 +172,11 @@ check "no gh: says how to get it" has "$W/state/indexer.log" "gh is not installe
 world "Workflow name is wrong"
 printf 'Something else\tactive\n' > "$W/workflows.tsv"; tick
 check "says the workflow was not found" has "$W/state/indexer.log" "no workflow named 'Contest indexer' in hdev-core/hive-runner"
+
+world "A typo in a setting stops it with a clear message"
+export HIVE_RUNNER_INTERVAL=10m; tick; unset HIVE_RUNNER_INTERVAL
+check "it names the setting and the bad value" has "$W/err" "HIVE_RUNNER_INTERVAL must be a whole number, not '10m'"
+check "and never reaches GitHub" not test -s "$W/calls.log"
 
 world "--dry-run does every check but changes nothing"
 tick --dry-run

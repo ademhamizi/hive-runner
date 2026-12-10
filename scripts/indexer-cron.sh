@@ -17,8 +17,10 @@
 #     A run that fails is a NAK.
 #   - Adaptive timeout: how long to wait for that ACK is learnt from real run times with TCP's
 #     estimator (RFC 6298): EstimatedRTT, DevRTT, Timeout = EstimatedRTT + max(G, 4·DevRTT).
-#   - Retransmission with exponential backoff: a lost or failed press is retried after
-#     2, 4, 8, 16, 32, then every 60 minutes, so a GitHub outage is not hammered.
+#   - Retransmission with exponential backoff: a lost or failed press is retried after 2, 4 and
+#     8 minutes, then at the normal pace (HIVE_RUNNER_INTERVAL). It never retries faster than
+#     that while things are broken, so GitHub is not hammered. It never waits longer either, so
+#     the leaderboard is back within one interval of the fault ending.
 #   - Karn's rule: a retransmitted press gives no RTT sample (we can't tell which press it answers).
 #   - Give up loudly: after HIVE_RUNNER_ALERT_AFTER failures in a row a human is told, once,
 #     and told again when it recovers.
@@ -75,12 +77,21 @@ ALERT_AFTER="${HIVE_RUNNER_ALERT_AFTER:-3}"
 ALERT_CMD="${HIVE_RUNNER_ALERT_CMD:-}"
 CALL_TIMEOUT="${HIVE_RUNNER_CALL_TIMEOUT:-30}"
 
+# A typo in a setting must stop here with a clear message. Unchecked, "10m" would crash every
+# tick, and a word would count as 0 and press every minute.
+for setting in INTERVAL ALERT_AFTER CALL_TIMEOUT; do
+  if ! [[ "${!setting}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "indexer-cron: HIVE_RUNNER_$setting must be a whole number, not '${!setting}'" >&2; exit 2
+  fi
+done
+if [ "$INTERVAL" -lt 60 ]; then echo "indexer-cron: HIVE_RUNNER_INTERVAL must be at least 60 seconds" >&2; exit 2; fi
+
 # Timer bounds, in seconds. G is RFC 6298's clock granularity: we look once a minute, so a timeout
 # finer than one tick means nothing. RTO_MAX is the workflow's own limit (timeout-minutes: 20).
 G=60
 RTO_INITIAL=300      # before the first real sample, wait 5 minutes for an ACK
 RTO_MAX=1200
-BACKOFF_MAX=3600     # retries never wait longer than an hour
+BACKOFF_MAX=$INTERVAL   # retries never wait longer than a normal press would
 CLOCK_SLACK=120      # tolerance between this box's clock and GitHub's when matching runs by time
 
 STATE_FILE="$STATE_DIR/state"
