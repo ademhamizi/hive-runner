@@ -118,10 +118,11 @@ S_srtt_ms=0            # EstimatedRTT (0 = no sample yet)
 S_rttvar_ms=0          # DevRTT
 S_rto=$RTO_INITIAL     # current timeout
 S_next_due=0           # earliest time the next press may be sent
+S_check_due=0          # while a press is in flight: earliest time to ask about it again after a failed check
 S_fails=0              # failures in a row
 S_alerted=0            # 1 while a human has been told and it has not recovered yet
 S_last_ack=0           # when a run was last acknowledged
-KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due fails alerted last_ack"
+KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due check_due fails alerted last_ack"
 
 load_state() {
   [ -f "$STATE_FILE" ] || return 0
@@ -167,7 +168,8 @@ fail() {
   S_fails=$(( S_fails + 1 ))
   n=$S_fails; if [ "$n" -gt 6 ]; then n=6; fi
   wait=$(( 60 << n )); if [ "$wait" -gt "$BACKOFF_MAX" ]; then wait=$BACKOFF_MAX; fi
-  S_next_due=$(( NOW + wait ))
+  # A failed check on a press still in flight backs off the checks only; the press keeps its slot.
+  if [ "$S_pending_since" != 0 ]; then S_check_due=$(( NOW + wait )); else S_next_due=$(( NOW + wait )); fi
   log "fail #$S_fails: $1; next try in $(( wait / 60 )) min"
   if [ "$S_fails" -ge "$ALERT_AFTER" ] && [ "$S_alerted" = 0 ]; then
     S_alerted=1
@@ -278,6 +280,8 @@ load_state
 
 # 2. The common case: nothing in flight and not due yet. No network, no log line, done.
 if [ "$MODE" = tick ] && [ "$S_pending_since" = 0 ] && [ "$NOW" -lt "$S_next_due" ]; then exit 0; fi
+# A press is in flight but the last check on it failed: back off, as for a failed press.
+if [ "$MODE" = tick ] && [ "$S_pending_since" != 0 ] && [ "$NOW" -lt "$S_check_due" ]; then exit 0; fi
 
 if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 1048576 ]; then mv -f "$LOG_FILE" "$LOG_FILE.1"; fi
 
@@ -368,7 +372,7 @@ if [ "$MODE" = dry-run ]; then log "dry-run: every check passed; would press 'Ru
 if ! gh_call workflow run "$WORKFLOW" --repo "$REPO"; then fail "could not press 'Run workflow': $(explain)"; fi
 run_id=0
 if [[ "$GH_OUT $GH_ERR" =~ /actions/runs/([0-9]+) ]]; then run_id="${BASH_REMATCH[1]}"; fi
-S_pending_since=$NOW; S_pending_id=$run_id; S_next_due=$(( NOW + INTERVAL ))
+S_pending_since=$NOW; S_pending_id=$run_id; S_next_due=$(( NOW + INTERVAL )); S_check_due=0
 label="run id not reported, will match by time"; if [ "$run_id" != 0 ]; then label="run $run_id"; fi
 log "sent: pressed 'Run workflow' ($label); waiting for its ACK, timeout ${S_rto}s"
 save_state

@@ -4,6 +4,7 @@
 #   runs.tsv       what `gh run list` returns, already in the script's tab-separated format
 #   workflows.tsv  name<TAB>state lines for `gh workflow list`
 #   dispatch       what `gh workflow run` does: ok | ok-no-url | lost | hang | fail:<error text>
+#   runlist        if it says hang, `gh run list` never answers (the network died mid-wait)
 #   calls.log      every call is appended here, so tests can check what was (or wasn't) asked
 set -u
 d="${FAKE_GH_DIR:?FAKE_GH_DIR is not set}"
@@ -11,7 +12,9 @@ echo "$*" >> "$d/calls.log"
 now="${HIVE_RUNNER_NOW:-$(date +%s)}"
 
 case "$1 ${2:-}" in
-  "run list")      cat "$d/runs.tsv" ;;
+  "run list")
+    if [ "$(cat "$d/runlist" 2>/dev/null)" = hang ]; then exec sleep 30; fi
+    cat "$d/runs.tsv" ;;
   "workflow list") cat "$d/workflows.tsv" ;;
   "workflow enable")
     sed -i 's/\tdisabled_inactivity$/\tactive/' "$d/workflows.tsv"

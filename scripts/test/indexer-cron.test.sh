@@ -107,6 +107,17 @@ check "the hung call is cut after 2s (took ${took}s in total)" test "$took" -lt 
 check "it is a failure, with the cause named" has "$W/state/indexer.log" "fail #1: could not press 'Run workflow': GitHub did not answer within 2s"
 check "the next try waits 2 minutes" is "$(st next_due)" $(( T + 120 ))
 
+world "Found by the real test: the network dies while a press waits for its ACK"
+tick; echo hang > "$W/runlist"; later 60; tick
+check "the hung check is a failure" is "$(st fails)" 1
+check "and the press is still in flight, not forgotten" is "$(st pending_id)" 1001
+later 60; : > "$W/calls.log"; tick
+check "a minute later it does not ask again: checks back off too" is "$(calls)" 0
+check "so one hang is not counted again every minute" is "$(st fails)" 1
+rm "$W/runlist"; finish 1001 20 success; later 60; tick
+check "when the network is back, the ACK is still received" has "$W/state/indexer.log" "ack: run 1001 finished in 20s"
+check "and the press schedule was not pushed back" is "$(st next_due)" $(( T - 180 + 600 ))
+
 world "Lost press: timeout, retransmission, Karn's rule"
 echo lost > "$W/dispatch"
 tick; later 60; tick
