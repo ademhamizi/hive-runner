@@ -20,10 +20,12 @@
 #   - Retransmission with exponential backoff: a lost or failed press is retried after 2, 4 and
 #     8 minutes, then at the normal pace (HIVE_RUNNER_INTERVAL). It never retries faster than
 #     that while things are broken, so GitHub is not hammered. It never waits longer either, so
-#     the leaderboard is back within one interval of the fault ending.
+#     the leaderboard is back within one interval of the fault ending. Checks on a press that is
+#     late, or that could not be read, back off the same way.
 #   - Karn's rule: a retransmitted press gives no RTT sample (we can't tell which press it answers).
 #   - Give up loudly: after HIVE_RUNNER_ALERT_AFTER failures in a row a human is told, once,
-#     and told again when it recovers.
+#     and told again when it recovers. A short GitHub outage stays quiet (nobody here can fix
+#     it), but a press still in flight after 3 hours means the leaderboard is dead: one alert.
 #   - Keepalive: if GitHub switched the workflow off for inactivity, it is switched back on.
 #
 # INSTALL (any always-on Linux box with bash, flock, timeout, cron and gh; no root needed)
@@ -58,11 +60,13 @@
 #   HIVE_RUNNER_INTERVAL      600   seconds between presses
 #   HIVE_RUNNER_ALERT_AFTER   3     failures in a row before a human is told
 #   HIVE_RUNNER_ALERT_CMD     (none) a second alert channel: a command that reads the message on
-#                             stdin, e.g. `mail -s hive-runner you@example.com` or a curl to a bot
+#                             stdin, e.g. `mail -s hive-runner you@example.com` or a curl to a bot.
+#                             It gets 60 seconds, apart from the GitHub call limit below.
 #   HIVE_RUNNER_CALL_TIMEOUT  30    seconds any single GitHub call may take
 #
 # USAGE   indexer-cron.sh             one tick (what cron runs)
-#         indexer-cron.sh --dry-run   every check, but no press, no re-enable, no state change
+#         indexer-cron.sh --dry-run   every check, but no press and no re-enable. It writes no state
+#                                     and no log (its lines go to the screen), only the empty lock file.
 #         indexer-cron.sh --status    what it knows: in-flight press, RTT estimate, timeout, failures
 
 set -euo pipefail
@@ -92,7 +96,8 @@ G=60
 RTO_INITIAL=300      # before the first real sample, wait 5 minutes for an ACK
 RTO_MAX=1200
 BACKOFF_MAX=$INTERVAL   # retries never wait longer than a normal press would
-CLOCK_SLACK=120      # tolerance between this box's clock and GitHub's when matching runs by time
+STUCK_AFTER=10800    # a press still in flight after 3 hours: the leaderboard is dead, tell a human
+ALERT_TIMEOUT=60     # the alert command's own time limit, apart from CALL_TIMEOUT
 
 STATE_FILE="$STATE_DIR/state"
 LOG_FILE="$STATE_DIR/indexer.log"
@@ -107,22 +112,25 @@ case "${1:-}" in
   --status)  MODE=status ;;
   *) echo "usage: indexer-cron.sh [--dry-run | --status]" >&2; exit 2 ;;
 esac
+if [ "$MODE" = dry-run ]; then ERR_FILE="$(mktemp)"; trap 'rm -f "$ERR_FILE"' EXIT; fi   # a dry run leaves no trace
 
 # --- state: survives between ticks in a small key=value file --------------------------------------
 # Times are Unix seconds. RTT values are milliseconds, so the averages keep their fractions while
 # using whole-number maths only (the same trick early TCP implementations used).
 S_pending_since=0      # when the unacknowledged press was sent (0 = nothing in flight)
-S_pending_id=0         # its run id, when gh reported it (0 = unknown, match by time instead)
+S_pending_id=0         # its run id, when gh reported it (0 = unknown: take the first new dispatch run)
 S_retried=0            # 1 if that press is a retransmission (Karn's rule: no RTT sample)
 S_srtt_ms=0            # EstimatedRTT (0 = no sample yet)
 S_rttvar_ms=0          # DevRTT
 S_rto=$RTO_INITIAL     # current timeout
 S_next_due=0           # earliest time the next press may be sent
-S_check_due=0          # while a press is in flight: earliest time to ask about it again after a failed check
+S_check_due=0          # while a press is in flight: earliest time to ask about it again (after a failed or late check)
+S_press_after=0        # the newest run id seen just before the press: only a newer run can answer it
+S_late_checks=0        # checks so far that found the press late (they back off like failures)
 S_fails=0              # failures in a row
 S_alerted=0            # 1 while a human has been told and it has not recovered yet
 S_last_ack=0           # when a run was last acknowledged
-KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due check_due fails alerted last_ack"
+KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due check_due press_after late_checks fails alerted last_ack"
 
 load_state() {
   [ -f "$STATE_FILE" ] || return 0
@@ -145,8 +153,9 @@ save_state() {
 log() {
   local line
   line="$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)  $*"
+  if [ "$MODE" = dry-run ]; then echo "$line"; return 0; fi   # a dry run leaves the log alone
   echo "$line" >> "$LOG_FILE"
-  if [ "$MODE" = dry-run ] || [ -t 1 ]; then echo "$line"; fi   # cron sees nothing: no tty
+  if [ -t 1 ]; then echo "$line"; fi   # cron sees nothing: no tty
 }
 
 alert() {
@@ -154,20 +163,29 @@ alert() {
   if [ "$MODE" = dry-run ]; then return 0; fi
   echo "hive-runner indexer: $*" >&2          # cron emails anything printed (set MAILTO)
   if [ -n "$ALERT_CMD" ]; then
-    if ! printf 'hive-runner indexer: %s\n' "$*" | timeout -k 5 "$CALL_TIMEOUT" sh -c "$ALERT_CMD"; then
+    if ! printf 'hive-runner indexer: %s\n' "$*" | timeout -k 5 "$ALERT_TIMEOUT" sh -c "$ALERT_CMD"; then
       log "warning: HIVE_RUNNER_ALERT_CMD failed"
     fi
   fi
+}
+
+hm() { printf '%dh %02dm' $(( $1 / 3600 )) $(( $1 % 3600 / 60 )); }   # 10860 -> 3h 01m
+
+# Exponential backoff: wait 2, 4, 8 minutes after the 1st, 2nd, 3rd try, then BACKOFF_MAX each time.
+backoff_wait() {
+  local n=$1
+  if [ "$n" -gt 6 ]; then n=6; fi
+  n=$(( 60 << n )); if [ "$n" -gt "$BACKOFF_MAX" ]; then n=$BACKOFF_MAX; fi
+  echo "$n"
 }
 
 secs() { printf '%d.%ds' $(( $1 / 1000 )) $(( $1 % 1000 / 100 )); }   # 21250 ms -> 21.2s
 
 # A failed tick: count it, back off exponentially, tell a human once at the threshold, stop here.
 fail() {
-  local n wait
+  local wait
   S_fails=$(( S_fails + 1 ))
-  n=$S_fails; if [ "$n" -gt 6 ]; then n=6; fi
-  wait=$(( 60 << n )); if [ "$wait" -gt "$BACKOFF_MAX" ]; then wait=$BACKOFF_MAX; fi
+  wait=$(backoff_wait "$S_fails")
   # A failed check on a press still in flight backs off the checks only; the press keeps its slot.
   if [ "$S_pending_since" != 0 ]; then S_check_due=$(( NOW + wait )); else S_next_due=$(( NOW + wait )); fi
   log "fail #$S_fails: $1; next try in $(( wait / 60 )) min"
@@ -216,15 +234,16 @@ get_runs() {
   RUNS="$GH_OUT"; HAVE_RUNS=1
 }
 
-# The run our in-flight press created: by id when gh told us, otherwise the newest
-# workflow_dispatch run created after the press.
+# The run our in-flight press created: by id when gh told us, otherwise the newest workflow_dispatch
+# run with an id above every run we could see before pressing. Run ids only grow, so a run that
+# existed before the press (even one that finished a second earlier) can never be taken for its ACK.
 find_pending_run() {
   R_id=""; R_status=""; R_conclusion=""; R_created=0; R_updated=0
   local id event status conclusion created updated
   while IFS=$'\t' read -r id event status conclusion created updated; do
     if [ -z "$id" ]; then continue; fi
     if { [ "$S_pending_id" != 0 ] && [ "$id" = "$S_pending_id" ]; } ||
-       { [ "$S_pending_id" = 0 ] && [ "$event" = workflow_dispatch ] && [ "$created" -ge $(( S_pending_since - CLOCK_SLACK )) ]; }; then
+       { [ "$S_pending_id" = 0 ] && [ "$event" = workflow_dispatch ] && [ "$id" -gt "$S_press_after" ]; }; then
       R_id=$id; R_status=$status; R_conclusion=$conclusion; R_created=$created; R_updated=$updated
       return 0
     fi
@@ -280,10 +299,10 @@ load_state
 
 # 2. The common case: nothing in flight and not due yet. No network, no log line, done.
 if [ "$MODE" = tick ] && [ "$S_pending_since" = 0 ] && [ "$NOW" -lt "$S_next_due" ]; then exit 0; fi
-# A press is in flight but the last check on it failed: back off, as for a failed press.
+# A press is in flight and the last check on it failed or found it late: back off, as for a failed press.
 if [ "$MODE" = tick ] && [ "$S_pending_since" != 0 ] && [ "$NOW" -lt "$S_check_due" ]; then exit 0; fi
 
-if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 1048576 ]; then mv -f "$LOG_FILE" "$LOG_FILE.1"; fi
+if [ "$MODE" = tick ] && [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 1048576 ]; then mv -f "$LOG_FILE" "$LOG_FILE.1"; fi
 
 # 3. Credentials and tools.
 # shellcheck disable=SC1090
@@ -308,7 +327,21 @@ if [ "$S_pending_since" != 0 ]; then
     S_rto=$(( S_rto * 2 )); if [ "$S_rto" -gt "$RTO_MAX" ]; then S_rto=$RTO_MAX; fi
     fail "lost: no run appeared within ${lost_after}s of the press; will press again"
   elif [ "$R_status" != completed ]; then
-    if [ "$waited" -gt "$S_rto" ]; then log "late: run $R_id is still $R_status after ${waited}s (timeout ${S_rto}s)"; fi
+    if [ "$waited" -gt "$S_rto" ]; then
+      # Late. Ask again less and less often, as after a failed check: a run stuck for hours would
+      # otherwise cost a GitHub call every minute. A late run is not a failure, so nothing is counted.
+      S_late_checks=$(( S_late_checks + 1 ))
+      wait=$(backoff_wait "$S_late_checks")
+      S_check_due=$(( NOW + wait ))
+      log "late: run $R_id is still $R_status after ${waited}s (timeout ${S_rto}s); next check in $(( wait / 60 )) min"
+      # A short GitHub outage stays quiet: nobody here can fix it. But carrier sense keeps a stuck
+      # run in place forever, so after STUCK_AFTER the leaderboard is dead and a human is told, once.
+      if [ "$waited" -ge "$STUCK_AFTER" ] && [ "$S_alerted" = 0 ]; then
+        S_alerted=1
+        alert "stuck: run $R_id has been $R_status for $(hm "$waited"), so the leaderboard is not updating (https://github.com/$REPO/actions/runs/$R_id). If GitHub is not having an outage (https://www.githubstatus.com), cancel that run so a new press can go out."
+      fi
+      save_state
+    fi
     exit 0   # alive but not finished: pressing again would only queue a duplicate
   elif [ "$R_conclusion" = success ]; then
     took=$(( R_updated - R_created ))
@@ -319,7 +352,10 @@ if [ "$S_pending_since" != 0 ]; then
       note="EstimatedRTT $(secs "$S_srtt_ms"), DevRTT $(secs "$S_rttvar_ms"), timeout now ${S_rto}s"
     fi
     log "ack: run $R_id finished in ${took}s; $note"
-    if [ "$S_alerted" = 1 ]; then alert "recovered: run $R_id finished fine after $S_fails failure(s) in a row"; fi
+    if [ "$S_alerted" = 1 ]; then
+      if [ "$S_fails" -gt 0 ]; then alert "recovered: run $R_id finished fine after $S_fails failure(s) in a row"
+      else alert "recovered: run $R_id finished fine after $(hm "$waited") in flight"; fi
+    fi
     S_fails=0; S_alerted=0; S_retried=0; S_pending_since=0; S_pending_id=0; S_last_ack=$NOW
     save_state
   else
@@ -369,10 +405,15 @@ done <<< "$RUNS"
 
 # 7. Send: press the button, and wait for the ACK on later ticks.
 if [ "$MODE" = dry-run ]; then log "dry-run: every check passed; would press 'Run workflow' on $REPO"; exit 0; fi
+press_after=0   # the newest run that exists before this press; only a newer one can be its ACK
+while IFS=$'\t' read -r id _; do
+  if [[ "$id" =~ ^[0-9]+$ ]] && [ "$id" -gt "$press_after" ]; then press_after=$id; fi
+done <<< "$RUNS"
 if ! gh_call workflow run "$WORKFLOW" --repo "$REPO"; then fail "could not press 'Run workflow': $(explain)"; fi
 run_id=0
 if [[ "$GH_OUT $GH_ERR" =~ /actions/runs/([0-9]+) ]]; then run_id="${BASH_REMATCH[1]}"; fi
 S_pending_since=$NOW; S_pending_id=$run_id; S_next_due=$(( NOW + INTERVAL )); S_check_due=0
-label="run id not reported, will match by time"; if [ "$run_id" != 0 ]; then label="run $run_id"; fi
+S_press_after=$press_after; S_late_checks=0
+label="run id not reported, will take the first dispatch run newer than run $press_after"; if [ "$run_id" != 0 ]; then label="run $run_id"; fi
 log "sent: pressed 'Run workflow' ($label); waiting for its ACK, timeout ${S_rto}s"
 save_state

@@ -21,11 +21,12 @@ world() {
   echo; echo "== $1"
 }
 
-# One cron tick at time T.   tick [--dry-run | --status]
+# One cron tick at time T.   tick [--dry-run | --status]   (ALERT_CMD, if set, replaces the alert command)
 tick() {
+  local acmd="cat >> '$W/alerts'"; if [ -n "${ALERT_CMD:-}" ]; then acmd="$ALERT_CMD"; fi
   env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
       HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
-      HIVE_RUNNER_ALERT_CMD="cat >> '$W/alerts'" \
+      HIVE_RUNNER_ALERT_CMD="$acmd" \
       "$BASH" "$SCRIPT" "$@" > "$W/out" 2> "$W/err"
   RC=$?
 }
@@ -167,11 +168,46 @@ check "it does not switch it back on" not grep -q '^workflow enable' "$W/calls.l
 check "and does not press" is "$(presses)" 0
 check "a person's decision is not an error: no failure counted" is "$(st fails)" 0
 
-world "Older gh that does not report the run id: match the run by time"
+world "Older gh that does not report the run id: take the first new dispatch run"
 echo ok-no-url > "$W/dispatch"; tick
 check "the press is kept with an unknown id" is "$(st pending_id)" 0
 finish 1001 18 success; later 60; tick
-check "the run is matched by time and acknowledged" has "$W/state/indexer.log" "ack: run 1001 finished in 18s"
+check "the first dispatch run newer than the press is acknowledged" has "$W/state/indexer.log" "ack: run 1001 finished in 18s"
+
+world "Found by review: a lost press is never ACKed by a run that finished before it"
+printf '900\tworkflow_dispatch\tcompleted\tsuccess\t%s\t%s\n' $(( T - 30 )) $(( T - 10 )) > "$W/runs.tsv"
+echo lost > "$W/dispatch"      # GitHub accepts the press, no run ever appears
+tick; later 60; tick
+check "run 900 existed before the press, so it is not taken as the ACK" not has "$W/state/indexer.log" "ack: run 900"
+check "and its time is not used as an RTT sample" is "$(st srtt_ms)" 0
+later 300; tick
+check "after the timeout the press is declared lost" has "$W/state/indexer.log" "lost: no run appeared within 300s"
+echo ok-no-url > "$W/dispatch"; T=$(st next_due); tick; finish 1002 20 success; later 60; tick
+check "the retransmitted press is matched to its own new run, 1002" has "$W/state/indexer.log" "ack: run 1002 finished in 20s"
+
+world "Found by review: a run stuck in the queue for 12 hours (the reviewer's probe)"
+tick; start=$T; alert_at=""
+for i in $(seq 720); do   # one tick a minute, as cron runs it; run 1001 never leaves the queue
+  later 60; tick
+  if [ -z "$alert_at" ] && [ -s "$W/alerts" ]; then alert_at=$(( T - start )); fi
+  if [ "$i" = 660 ]; then calls_11h=$(calls); fi
+done
+check "12 hours later, still only the one press" is "$(presses)" 1
+check "a stuck run is not a failure: none counted" is "$(st fails)" 0
+check "quiet for the first 3 hours: a short outage is nobody's to fix" test "$alert_at" -ge 10800
+check "then one alert, at the first check after 3 hours" test "$alert_at" -le $(( 10800 + 600 ))
+check "it names the run and what to do" has "$W/alerts" "stuck: run 1001 has been queued for 3h 00m"
+check "one alert in 12 hours, not one per tick" is "$(wc -l < "$W/alerts")" 1
+check "late checks back off to every 10 min: 6 GitHub calls in the last hour, not 60" is "$(( $(calls) - calls_11h ))" 6
+finish 1001 20 success; later 600; tick
+check "when the run finally finishes, a 'recovered' message" has "$W/alerts" "recovered: run 1001 finished fine after 12h"
+check "two messages in total" is "$(wc -l < "$W/alerts")" 2
+
+world "Nit from review: a slow alert command is not cut off by the GitHub time limit"
+printf 'Contest indexer\tdisabled_inactivity\n' > "$W/workflows.tsv"
+ALERT_CMD="sleep 3; cat >> '$W/alerts'" tick   # GitHub calls get 2s here; this alert takes 3s
+check "the alert still arrives" has "$W/alerts" "re-enabled 'Contest indexer'"
+check "and is not logged as failed" not has "$W/state/indexer.log" "ALERT_CMD failed"
 
 world "Missing pieces are named, not hidden"
 : > "$W/env"; tick
@@ -194,6 +230,8 @@ tick --dry-run
 check "it says it would press" has "$W/out" "dry-run: every check passed; would press 'Run workflow' on hdev-core/hive-runner"
 check "but never presses" is "$(presses)" 0
 check "and writes no state" test ! -f "$W/state/state"
+check "nor a log: its lines go to the screen only" test ! -f "$W/state/indexer.log"
+check "the only file it leaves is the empty lock" is "$(ls "$W/state")" lock
 
 world "--status shows what it has learnt"
 cycle 20; later 30; tick --status

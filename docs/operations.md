@@ -37,6 +37,9 @@ press of "Run workflow" like a message on an unreliable network, borrowing TCP's
   and retried.
 - **Exponential backoff** on failure (2, 4, 8 min, then every 10 min), and **one alert** after 3 failures in a row
   (an expired token, a missing Actions scope, GitHub down), then one "recovered" message.
+- **A stuck run is reported, once.** A short GitHub outage stays quiet (nobody here can fix it), but a
+  press still in flight after 3 hours raises one alert, then "recovered" when it clears. Checks on a
+  late run back off like retries, so a stuck run costs 6 GitHub calls an hour, not 60.
 - **A lock and a time limit on every GitHub call**, so copies can't pile up.
 - **Keepalive:** a workflow GitHub disabled after 60 days of repo inactivity is switched back on (with
   an alert); one a person disabled is left off.
@@ -48,7 +51,7 @@ Install, as an ordinary user (no root):
 install -m 600 /dev/null ~/.hive-runner-indexer.env
 echo 'GH_TOKEN=github_pat_...' > ~/.hive-runner-indexer.env
 
-# 2. check it: every step except the press
+# 2. check it: every step except the press (it writes no state and no log)
 scripts/indexer-cron.sh --dry-run
 
 # 3. crontab -e
