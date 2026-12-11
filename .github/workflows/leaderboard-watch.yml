@@ -1,0 +1,30 @@
+name: Leaderboard watch
+
+# A red run means the leaderboard has gone silent because something broke; GitHub emails the failure.
+# It stays green when the leaderboard is quiet only because nobody played.
+# Read-only, no secrets: it reads the public leaderboard files and public Hive nodes.
+# What it checks, and why the limits are what they are: docs/operations.md, "Leaderboard watch".
+
+on:
+  schedule:
+    # Every 6 hours, off the quarter hour (see indexer.yml). Scheduled runs are best-effort: a late or
+    # skipped run only delays an alert, it never raises a false one.
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Watch tests
+        run: node --test scripts/test/leaderboard-watch.test.mjs
+      - name: Check the leaderboard
+        run: node scripts/leaderboard-watch.mjs
