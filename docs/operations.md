@@ -82,9 +82,10 @@ runs more often, lower the limit with `HIVE_RUNNER_STALE_HOURS`.
   paying prizes for that week. Once fixed, set `lastBlock` in `indexer/state.json` to before that block
   and re-run.
 
-**Who gets the alert.** GitHub emails a failed scheduled run to whoever last changed its `cron:` line.
-The script also runs from any machine with Node 20 and nothing else; run there, it also covers a GitHub
-outage that stops both workflows.
+**Who gets the alert.** GitHub notifies the person who created a scheduled workflow, or, after that,
+whoever edited its `cron:` line or disabled and re-enabled it. To get the alerts yourself, disable and
+re-enable "Leaderboard watch" once in the Actions tab. The script also runs from any machine with
+Node 20 and nothing else; run there, it also covers a GitHub outage that stops both workflows.
 
 **Its blind spot.** Until a known player posts again, "missed" has nothing to check. A test account
 that posts a score now and then, added to `HIVE_RUNNER_WATCH_ACCOUNTS`, closes that gap. Posting needs
