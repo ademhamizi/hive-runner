@@ -130,7 +130,10 @@ S_late_checks=0        # checks so far that found the press late (they back off 
 S_fails=0              # failures in a row
 S_alerted=0            # 1 while a human has been told and it has not recovered yet
 S_last_ack=0           # when a run was last acknowledged
-KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due check_due press_after late_checks fails alerted last_ack"
+S_busy_id=0            # with nothing of ours in flight: the run holding the line busy (0 = the line is free)
+S_busy_since=0         # when that run was first seen holding it; a different run starts a new clock
+S_busy_checks=0        # checks so far that found the line busy (they back off like failures)
+KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due check_due press_after late_checks fails alerted last_ack busy_id busy_since busy_checks"
 
 load_state() {
   [ -f "$STATE_FILE" ] || return 0
@@ -394,14 +397,39 @@ case "$wf_state" in
 esac
 
 # 6. Carrier sense: listen before talking. Any run still queued or running (ours or GitHub's own
-#    schedule) means the line is busy; try again next tick.
+#    schedule) means the line is busy. That is not our failure, so nothing is counted, but it is
+#    watched like a late run: checks back off (2, 4, 8 min, then every BACKOFF_MAX), and a line held
+#    by the same run for STUCK_AFTER raises one alert. The backoff is a deliberate trade: once the
+#    line frees, the press can go out up to BACKOFF_MAX (one interval) late, in exchange for 6
+#    checks an hour instead of 60 while a run is stuck. Nothing here touches a press in flight:
+#    this step is only reached when none is.
 get_runs
-while IFS=$'\t' read -r id event status conclusion created updated; do
-  if [ -n "$id" ] && [ "$status" != completed ]; then
-    log "skip: run $id ($event) is $status, the line is busy"
-    exit 0
-  fi
+busy_id=""
+while IFS=$'\t' read -r id event status _; do
+  if [ -n "$id" ] && [ "$status" != completed ]; then busy_id=$id; busy_event=$event; busy_status=$status; break; fi
 done <<< "$RUNS"
+if [ -n "$busy_id" ]; then
+  if [ "$busy_id" != "$S_busy_id" ]; then S_busy_id=$busy_id; S_busy_since=$NOW; S_busy_checks=0; fi
+  S_busy_checks=$(( S_busy_checks + 1 ))
+  wait=$(backoff_wait "$S_busy_checks")
+  S_next_due=$(( NOW + wait ))
+  busy_for=$(( NOW - S_busy_since ))
+  log "skip: run $busy_id ($busy_event) is $busy_status, the line is busy; next check in $(( wait / 60 )) min"
+  if [ "$busy_for" -ge "$STUCK_AFTER" ] && [ "$S_alerted" = 0 ]; then
+    S_alerted=1
+    alert "stuck: run $busy_id ($busy_event) has been $busy_status for $(hm "$busy_for"), so no press can go out and the leaderboard is not updating (https://github.com/$REPO/actions/runs/$busy_id). If GitHub is not having an outage (https://www.githubstatus.com), cancel that run."
+  fi
+  save_state
+  exit 0
+fi
+if [ "$S_busy_id" != 0 ]; then
+  # An alert raised by failures is answered by the next ACK instead.
+  if [ "$S_alerted" = 1 ] && [ "$S_fails" = 0 ]; then
+    alert "recovered: the line is free again after run $S_busy_id held it for $(hm $(( NOW - S_busy_since )))"
+    S_alerted=0
+  fi
+  S_busy_id=0; S_busy_since=0; S_busy_checks=0
+fi
 
 # 7. Send: press the button, and wait for the ACK on later ticks.
 if [ "$MODE" = dry-run ]; then log "dry-run: every check passed; would press 'Run workflow' on $REPO"; exit 0; fi

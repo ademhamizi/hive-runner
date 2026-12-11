@@ -203,6 +203,48 @@ finish 1001 20 success; later 600; tick
 check "when the run finally finishes, a 'recovered' message" has "$W/alerts" "recovered: run 1001 finished fine after 12h"
 check "two messages in total" is "$(wc -l < "$W/alerts")" 2
 
+world "Point 6 from review: GitHub's own run stuck in the queue for 12 hours, nothing of ours in flight"
+printf '900\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" > "$W/runs.tsv"
+tick; start=$T; alert_at=""
+for i in $(seq 720); do   # one tick a minute; run 900 never leaves the queue
+  later 60; tick
+  if [ -z "$alert_at" ] && [ -s "$W/alerts" ]; then alert_at=$(( T - start )); fi
+  if [ "$i" = 660 ]; then calls_11h=$(calls); fi
+done
+check "12 hours later, no press: the line was busy all along" is "$(presses)" 0
+check "a busy line is not our failure: none counted" is "$(st fails)" 0
+check "quiet for the first 3 hours" test "$alert_at" -ge 10800
+check "then one alert, at the first check after 3 hours" test "$alert_at" -le $(( 10800 + 600 ))
+check "it names the run and what to do" has "$W/alerts" "stuck: run 900 (schedule) has been queued for 3h"
+check "one alert in 12 hours, not one per tick" is "$(wc -l < "$W/alerts")" 1
+check "checks back off to every 10 min: 12 GitHub calls in the last hour, not 120" is "$(( $(calls) - calls_11h ))" 12
+finish 900 20 success; later 600; tick
+check "when the line frees, a 'recovered' message" has "$W/alerts" "recovered: the line is free again after run 900 held it for 12h"
+check "two messages in total" is "$(wc -l < "$W/alerts")" 2
+check "and the press goes out" is "$(presses)" 1
+
+world "Point 6 from review: a different blocking run starts its own clock"
+printf '900\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" > "$W/runs.tsv"
+tick
+for i in $(seq 150); do later 60; tick; done   # run 900 holds the line for 2.5 hours, then ends
+finish 900 9000 cancelled
+printf '901\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" >> "$W/runs.tsv"
+for i in $(seq 60); do later 60; tick; done    # and run 901 takes over for 1 hour
+check "3.5 hours busy, but no single run for 3: no alert" not test -s "$W/alerts"
+check "the clock follows the run holding the line" is "$(st busy_id)" 901
+for i in $(seq 150); do later 60; tick; done
+check "run 901 gets one alert after its own 3 hours" has "$W/alerts" "stuck: run 901 (schedule) has been queued for 3h"
+
+world "Point 6 from review: a schedule run queued behind our press does not disturb its ACK"
+tick                                                                    # press: run 1001 in flight
+printf '2000\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" >> "$W/runs.tsv"  # GitHub's own run queues behind it
+finish 1001 20 success; later 60; tick
+check "our run is still ACKed, with its RTT sample" has "$W/state/indexer.log" "ack: run 1001 finished in 20s; EstimatedRTT"
+check "and nothing is left in flight" is "$(st pending_since)" 0
+later 540; tick
+check "then the schedule run holds the line, tracked on its own" is "$(st busy_id)" 2000
+check "and no press goes out behind it" is "$(presses)" 1
+
 world "Nit from review: a slow alert command is not cut off by the GitHub time limit"
 printf 'Contest indexer\tdisabled_inactivity\n' > "$W/workflows.tsv"
 ALERT_CMD="sleep 3; cat >> '$W/alerts'" tick   # GitHub calls get 2s here; this alert takes 3s
