@@ -40,8 +40,10 @@ press of "Run workflow" like a message on an unreliable network, borrowing TCP's
 - **A stuck run is reported, once.** A short GitHub outage stays quiet (nobody here can fix it), but a
   press still in flight after 3 hours raises one alert, then "recovered" when it clears. Checks on a
   late run back off like retries, so a stuck run costs 6 GitHub calls an hour, not 60. The same goes
-  for GitHub's own scheduled run holding the line: checks back off, and the same run holding it for
-  3 hours raises one alert. That is not counted as a failure.
+  for GitHub's own scheduled run holding the line: checks back off, and if no indexer run has finished
+  successfully for 3 hours while the line is busy, one alert names the run holding it. The clock follows
+  the last success, not the blocking run, so new runs queueing behind a jam do not restart it. That is
+  not counted as a failure.
 - **A lock and a time limit on every GitHub call**, so copies can't pile up.
 - **Keepalive:** a workflow GitHub disabled after 60 days of repo inactivity is switched back on (with
   an alert); one a person disabled is left off.

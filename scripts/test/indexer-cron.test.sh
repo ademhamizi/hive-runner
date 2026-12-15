@@ -215,25 +215,73 @@ check "12 hours later, no press: the line was busy all along" is "$(presses)" 0
 check "a busy line is not our failure: none counted" is "$(st fails)" 0
 check "quiet for the first 3 hours" test "$alert_at" -ge 10800
 check "then one alert, at the first check after 3 hours" test "$alert_at" -le $(( 10800 + 600 ))
-check "it names the run and what to do" has "$W/alerts" "stuck: run 900 (schedule) has been queued for 3h"
+check "it says how long, names the run and what to do" has "$W/alerts" "stuck: the line has been busy for 3h 0"
+check "  (the run named)" has "$W/alerts" "run 900 (schedule) is queued, so no press can go out"
 check "one alert in 12 hours, not one per tick" is "$(wc -l < "$W/alerts")" 1
 check "checks back off to every 10 min: 12 GitHub calls in the last hour, not 120" is "$(( $(calls) - calls_11h ))" 12
 finish 900 20 success; later 600; tick
-check "when the line frees, a 'recovered' message" has "$W/alerts" "recovered: the line is free again after run 900 held it for 12h"
+check "when the line frees, a 'recovered' message" has "$W/alerts" "recovered: the line is free again after 12h"
 check "two messages in total" is "$(wc -l < "$W/alerts")" 2
 check "and the press goes out" is "$(presses)" 1
 
-world "Point 6 from review: a different blocking run starts its own clock"
+# The reviewer's probe on 8db2e60: one run jams the line and GitHub queues a new scheduled run
+# behind it every 15 minutes. Keyed to the newest blocker, that never alerted in 12 hours.
+world "Re-review of 8db2e60: runs queueing behind a jam do not restart the clock"
+cycle 20                                                 # a healthy press first: a success on record
+printf '900\tschedule\tin_progress\t-\t%s\t%s\n' "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+start=$(st last_success); alert_at=""; calls_0=$(calls); id=901   # the clock runs from the last success
+for i in $(seq 720); do                                  # 12 hours of one-minute ticks
+  later 60
+  if [ $(( i % 15 )) = 0 ]; then                        # a scheduled run queues behind the jam
+    printf '%s\tschedule\tqueued\t-\t%s\t%s\n' "$id" "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+    id=$(( id + 1 ))
+  fi
+  tick
+  if [ -z "$alert_at" ] && [ -s "$W/alerts" ]; then alert_at=$(( T - start )); fi
+done
+check "the alert fires: one, a little after 3 hours without a success" test -n "$alert_at"
+check "  not before 3 hours after it" test "${alert_at:-0}" -ge 10800
+check "  and within one check of it" test "${alert_at:-0}" -le $(( 10800 + 600 ))
+check "  once in 12 hours" is "$(wc -l < "$W/alerts")" 1
+check "it names the run holding the line, not the newest in the queue" has "$W/alerts" "run 900 (schedule) is in_progress"
+check "and says how many wait behind it" has "$W/alerts" "more waiting behind it"
+check "the backoff reaches its steady state: ~144 calls in 12 hours, not 292" test $(( $(calls) - calls_0 )) -le 160
+check "no press went out behind the jam" is "$(presses)" 1
+
+world "Re-review of 8db2e60: a jam that outlasts the 20-run list is still caught"
+cycle 20                                                 # the only success, soon pushed off the list
+printf '900\tschedule\tin_progress\t-\t%s\t%s\n' "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+for i in $(seq 30); do                                   # 30 runs queue behind it: run 900 and the success drop off
+  printf '%s\tschedule\tqueued\t-\t%s\t%s\n' $(( 900 + i )) "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+done
+for i in $(seq 200); do later 60; tick; done             # 3h 20m
+check "the success is remembered after it left the list" test "$(st last_success)" -gt 0
+check "one alert, though no run on the list is the one jamming" is "$(wc -l < "$W/alerts")" 1
+check "it reports how long since the last success" has "$W/alerts" "no indexer run has finished successfully for 3h"
+
+# The case the old per-run clock was defending, re-pointed at the new rule: a success in between
+# means the leaderboard did update, so a new jam starts from there.
+world "Re-review of 8db2e60: a run that succeeds in between resets the clock"
 printf '900\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" > "$W/runs.tsv"
 tick
-for i in $(seq 150); do later 60; tick; done   # run 900 holds the line for 2.5 hours, then ends
+for i in $(seq 150); do later 60; tick; done            # run 900 jams the line for 2.5 hours
 finish 900 9000 cancelled
-printf '901\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" >> "$W/runs.tsv"
-for i in $(seq 60); do later 60; tick; done    # and run 901 takes over for 1 hour
-check "3.5 hours busy, but no single run for 3: no alert" not test -s "$W/alerts"
-check "the clock follows the run holding the line" is "$(st busy_id)" 901
-for i in $(seq 150); do later 60; tick; done
-check "run 901 gets one alert after its own 3 hours" has "$W/alerts" "stuck: run 901 (schedule) has been queued for 3h"
+printf '901\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+later 60; finish 901 60 success                          # run 901 takes over and succeeds
+printf '902\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+for i in $(seq 150); do later 60; tick; done            # then run 902 jams for another 2.5 hours
+check "5 hours busy, but a run succeeded 2.5 hours ago: no alert" not test -s "$W/alerts"
+check "the success was seen" test "$(st last_success)" -gt 0
+for i in $(seq 40); do later 60; tick; done
+check "3 hours after that success, one alert" has "$W/alerts" "no indexer run has finished successfully for 3h"
+check "naming run 902" has "$W/alerts" "run 902 (schedule) is queued"
+
+world "Nit from re-review: a run already stuck at install counts from its creation"
+printf '900\tschedule\tqueued\t-\t%s\t%s\n' $(( T - 7200 )) $(( T - 7200 )) > "$W/runs.tsv"   # queued 2 hours ago
+tick; start=$T; alert_at=""
+for i in $(seq 90); do later 60; tick; if [ -z "$alert_at" ] && [ -s "$W/alerts" ]; then alert_at=$(( T - start )); fi; done
+check "the alert comes about 1 hour after install, not 3" test -n "$alert_at"
+check "  between 1 hour and one check later" test "${alert_at:-0}" -ge 3600 -a "${alert_at:-0}" -le $(( 3600 + 600 ))
 
 world "Point 6 from review: a schedule run queued behind our press does not disturb its ACK"
 tick                                                                    # press: run 1001 in flight

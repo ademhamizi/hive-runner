@@ -14,7 +14,8 @@ now="${HIVE_RUNNER_NOW:-$(date +%s)}"
 case "$1 ${2:-}" in
   "run list")
     if [ "$(cat "$d/runlist" 2>/dev/null)" = hang ]; then exec sleep 30; fi
-    cat "$d/runs.tsv" ;;
+    limit=20; prev=""; for a in "$@"; do if [ "$prev" = --limit ]; then limit=$a; fi; prev=$a; done
+    head -n "$limit" "$d/runs.tsv" ;;            # like GitHub: only the newest --limit runs
   "workflow list") cat "$d/workflows.tsv" ;;
   "workflow enable")
     sed -i 's/\tdisabled_inactivity$/\tactive/' "$d/workflows.tsv"

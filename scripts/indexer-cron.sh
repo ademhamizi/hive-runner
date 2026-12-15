@@ -130,10 +130,11 @@ S_late_checks=0        # checks so far that found the press late (they back off 
 S_fails=0              # failures in a row
 S_alerted=0            # 1 while a human has been told and it has not recovered yet
 S_last_ack=0           # when a run was last acknowledged
+S_last_success=0       # when an indexer run (ours or GitHub's) last finished successfully, as far as we know
 S_busy_id=0            # with nothing of ours in flight: the run holding the line busy (0 = the line is free)
-S_busy_since=0         # when that run was first seen holding it; a different run starts a new clock
+S_busy_since=0         # when the line became busy: the oldest waiting run's creation, at the latest our first sight
 S_busy_checks=0        # checks so far that found the line busy (they back off like failures)
-KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due check_due press_after late_checks fails alerted last_ack busy_id busy_since busy_checks"
+KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due check_due press_after late_checks fails alerted last_ack last_success busy_id busy_since busy_checks"
 
 load_state() {
   [ -f "$STATE_FILE" ] || return 0
@@ -235,6 +236,14 @@ get_runs() {
     fail "could not list runs: $(explain)"
   fi
   RUNS="$GH_OUT"; HAVE_RUNS=1
+  # Remember the newest success. It is kept in state, so it is not lost when a long queue of
+  # waiting runs pushes every finished run off this 20-run list.
+  local id event status conclusion created updated
+  while IFS=$'\t' read -r id event status conclusion created updated; do
+    if [ "$conclusion" = success ] && [[ "$updated" =~ ^[0-9]+$ ]] && [ "$updated" -gt "$S_last_success" ]; then
+      S_last_success=$updated
+    fi
+  done <<< "$RUNS"
 }
 
 # The run our in-flight press created: by id when gh told us, otherwise the newest workflow_dispatch
@@ -272,11 +281,12 @@ update_rtt() {
 }
 
 print_status() {
-  local inflight="no" rtt="no sample yet" next="now" ack="never" alerted=""
+  local inflight="no" rtt="no sample yet" next="now" ack="never" success="none seen" alerted=""
   if [ "$S_pending_since" != 0 ]; then inflight="yes, sent $(( NOW - S_pending_since ))s ago"; fi
   if [ "$S_srtt_ms" != 0 ]; then rtt="$(secs "$S_srtt_ms"), DevRTT $(secs "$S_rttvar_ms")"; fi
   if [ "$S_next_due" -gt "$NOW" ]; then next="in $(( S_next_due - NOW ))s"; fi
   if [ "$S_last_ack" != 0 ]; then ack="$(( (NOW - S_last_ack) / 60 )) min ago"; fi
+  if [ "$S_last_success" != 0 ]; then success="$(( (NOW - S_last_success) / 60 )) min ago"; fi
   if [ "$S_alerted" = 1 ]; then alerted=" (a human has been alerted)"; fi
   echo "repo            $REPO, workflow \"$WORKFLOW\""
   echo "press in flight $inflight"
@@ -285,6 +295,7 @@ print_status() {
   echo "failures        $S_fails in a row$alerted"
   echo "next press      $next"
   echo "last ACK        $ack"
+  echo "last success    $success (any indexer run)"
   echo "log             $LOG_FILE"
 }
 
@@ -398,26 +409,41 @@ esac
 
 # 6. Carrier sense: listen before talking. Any run still queued or running (ours or GitHub's own
 #    schedule) means the line is busy. That is not our failure, so nothing is counted, but it is
-#    watched like a late run: checks back off (2, 4, 8 min, then every BACKOFF_MAX), and a line held
-#    by the same run for STUCK_AFTER raises one alert. The backoff is a deliberate trade: once the
-#    line frees, the press can go out up to BACKOFF_MAX (one interval) late, in exchange for 6
-#    checks an hour instead of 60 while a run is stuck. Nothing here touches a press in flight:
-#    this step is only reached when none is.
+#    watched like a late run: checks back off (2, 4, 8 min, then every BACKOFF_MAX). The backoff is a
+#    deliberate trade: once the line frees, the press can go out up to BACKOFF_MAX (one interval)
+#    late, in exchange for 6 checks an hour instead of 60 while the line is jammed.
+#    The alert is keyed to staleness, not to which run holds the line: one alert when no indexer run
+#    has finished successfully for STUCK_AFTER and the line is still busy. GitHub queues each new
+#    scheduled run behind a stuck one (concurrency group, no cancel), so the newest waiting run keeps
+#    changing; a clock per run would restart with each and never fire. A run that does succeed in
+#    between resets the clock, because then the leaderboard did update. With no success on record,
+#    the clock starts when the oldest waiting run was created, not when this script first looked.
+#    Nothing here touches a press in flight: this step is only reached when none is.
 get_runs
-busy_id=""
-while IFS=$'\t' read -r id event status _; do
-  if [ -n "$id" ] && [ "$status" != completed ]; then busy_id=$id; busy_event=$event; busy_status=$status; break; fi
+busy_id=""; busy_event=""; busy_status=""; waiting=0; oldest_created=$NOW
+while IFS=$'\t' read -r id event status _ created _; do   # newest first
+  if [ -z "$id" ] || [ "$status" = completed ]; then continue; fi
+  waiting=$(( waiting + 1 ))
+  if [[ "$created" =~ ^[0-9]+$ ]] && [ "$created" -lt "$oldest_created" ]; then oldest_created=$created; fi
+  # The run holding the line is the one running; failing that, the oldest one waiting. Reading
+  # newest first, each older run replaces the last, until a running one is found and kept.
+  if [ "$busy_status" != in_progress ]; then busy_id=$id; busy_event=$event; busy_status=$status; fi
 done <<< "$RUNS"
 if [ -n "$busy_id" ]; then
-  if [ "$busy_id" != "$S_busy_id" ]; then S_busy_id=$busy_id; S_busy_since=$NOW; S_busy_checks=0; fi
+  if [ "$S_busy_id" = 0 ]; then S_busy_since=$oldest_created; S_busy_checks=0; fi   # a new busy spell
+  S_busy_id=$busy_id
   S_busy_checks=$(( S_busy_checks + 1 ))
   wait=$(backoff_wait "$S_busy_checks")
   S_next_due=$(( NOW + wait ))
-  busy_for=$(( NOW - S_busy_since ))
-  log "skip: run $busy_id ($busy_event) is $busy_status, the line is busy; next check in $(( wait / 60 )) min"
-  if [ "$busy_for" -ge "$STUCK_AFTER" ] && [ "$S_alerted" = 0 ]; then
+  behind=""; if [ "$waiting" -gt 1 ]; then behind=", $(( waiting - 1 )) more waiting behind it"; fi
+  log "skip: run $busy_id ($busy_event) is $busy_status$behind, the line is busy; next check in $(( wait / 60 )) min"
+  stale_from=$S_last_success; if [ "$stale_from" = 0 ]; then stale_from=$S_busy_since; fi
+  stale_for=$(( NOW - stale_from ))
+  if [ "$stale_for" -ge "$STUCK_AFTER" ] && [ "$S_alerted" = 0 ]; then
     S_alerted=1
-    alert "stuck: run $busy_id ($busy_event) has been $busy_status for $(hm "$busy_for"), so no press can go out and the leaderboard is not updating (https://github.com/$REPO/actions/runs/$busy_id). If GitHub is not having an outage (https://www.githubstatus.com), cancel that run."
+    since="no indexer run has finished successfully for $(hm "$stale_for")"
+    if [ "$S_last_success" = 0 ]; then since="the line has been busy for $(hm "$stale_for") with no successful run seen"; fi
+    alert "stuck: $since, and run $busy_id ($busy_event) is $busy_status$behind, so no press can go out and the leaderboard is not updating (https://github.com/$REPO/actions/runs/$busy_id). If GitHub is not having an outage (https://www.githubstatus.com), cancel that run."
   fi
   save_state
   exit 0
@@ -425,7 +451,7 @@ fi
 if [ "$S_busy_id" != 0 ]; then
   # An alert raised by failures is answered by the next ACK instead.
   if [ "$S_alerted" = 1 ] && [ "$S_fails" = 0 ]; then
-    alert "recovered: the line is free again after run $S_busy_id held it for $(hm $(( NOW - S_busy_since )))"
+    alert "recovered: the line is free again after $(hm $(( NOW - S_busy_since ))) busy (run $S_busy_id was holding it last)"
     S_alerted=0
   fi
   S_busy_id=0; S_busy_since=0; S_busy_checks=0
