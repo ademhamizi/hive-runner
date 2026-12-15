@@ -166,6 +166,54 @@ test("fires: a lower threshold suits the 10-minute cron", () => {
   assert.deepEqual(kinds(r), ["stale"]);
 });
 
+// --- the last hop: state.json has the score, does leaderboard.json show it? (fix 1 from review) ----
+
+test("fires: unpublished, state has the score but the published board is empty", () => {
+  const w = world();
+  const r = assess({ ...w, board: { ...w.board, contests: {} } });
+  assert.deepEqual(kinds(r), ["unpublished"]);
+  assert.match(r.problems[0], /@mcfarhat's 4299 \(2026-W42\) is in state.json, but leaderboard.json has no 2026-W42 at all/);
+});
+
+test("fires: unpublished, the board shows a lower score than state", () => {
+  const w = world();
+  const r = assess({ ...w, board: { ...w.board, contests: { "2026-W42": [{ account: "mcfarhat", score: 1, ts: REAL.ts }] } } });
+  assert.deepEqual(kinds(r), ["unpublished"]);
+  assert.match(r.problems[0], /leaderboard.json shows 1/);
+});
+
+test("fires: unpublished, the board has a nonsense week only", () => {
+  const w = world();
+  const r = assess({ ...w, board: { ...w.board, contests: { "1999-W99": "nonsense" } } });
+  assert.deepEqual(kinds(r), ["unpublished"]);
+});
+
+test("fires: unpublished, the week is there but the player is not", () => {
+  const w = world();
+  const r = assess({ ...w, board: { ...w.board, contests: { "2026-W42": [{ account: "someone", score: 10, ts: REAL.ts }] } } });
+  assert.match(r.problems.join("\n"), /does not list @mcfarhat in 2026-W42/);
+});
+
+test("quiet: a full week (100 rows) that ranks the score out leaves it off on purpose", () => {
+  const w = world();
+  const full = Array.from({ length: 100 }, (_, i) => ({ account: `p${i}`, score: 5000 + i, ts: REAL.ts }));
+  const r = assess({ ...w, board: { ...w.board, contests: { "2026-W42": full } } });
+  assert.equal(r.status, "ok");
+});
+
+test("fires: a full week whose lowest row is below the score still had to list it", () => {
+  const w = world();
+  const full = Array.from({ length: 100 }, (_, i) => ({ account: `p${i}`, score: 100 + i, ts: REAL.ts }));
+  const r = assess({ ...w, board: { ...w.board, contests: { "2026-W42": full } } });
+  assert.deepEqual(kinds(r), ["unpublished"]);
+});
+
+test("quiet: a higher score on the board than in state is fine (the board is never behind)", () => {
+  const w = world();
+  const r = assess({ ...w, board: { ...w.board, contests: { "2026-W42": [{ account: "mcfarhat", score: 5000, ts: REAL.ts }] } } });
+  assert.equal(r.status, "ok");
+});
+
 test("cannot check: a file with the wrong shape", () => {
   const r = assess(world({ state: { weeks: {} } }));
   assert.equal(r.status, "unreadable");
@@ -277,7 +325,8 @@ test("end to end: a score signed for another account is credited to that account
   const w = world();
   const shared = { ...REAL, account: "bob", auths: ["bob", "mcfarhat"] };
   const state = { ...w.state, weeks: { "2026-W42": { bob: { score: 4299, ts: REAL.ts } } } };
-  const env = { ...files(w.board, state), HIVE_RUNNER_NODES: await fakeHive(t, w.head, [shared]),
+  const board = { ...w.board, contests: { "2026-W42": [{ account: "bob", score: 4299, ts: REAL.ts }] } };   // as the indexer publishes it
+  const env = { ...files(board, state), HIVE_RUNNER_NODES: await fakeHive(t, w.head, [shared]),
                 HIVE_RUNNER_WATCH_ACCOUNTS: "mcfarhat", HIVE_RUNNER_NOW: String(w.now) };
   const r = await run(env);
   assert.equal(r.code, 0, r.out);

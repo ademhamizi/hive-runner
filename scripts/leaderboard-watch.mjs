@@ -15,7 +15,8 @@
 // Check 3 reads, from the chain, the recent scores of every player the indexer already knows, plus
 // HIVE_RUNNER_WATCH_ACCOUNTS, and replays them through the indexer's own processBlocks(). Those
 // players are the canaries: whenever any of them plays, the whole pipeline (chain → indexer → public
-// file) is checked end to end. When none of them has posted, an empty leaderboard is an empty game.
+// file) is checked end to end. A score state.json records must also show in leaderboard.json, the file
+// the game reads ("unpublished"). When none of them has posted, an empty leaderboard is an empty game.
 //
 // WHY 36 HOURS (the full numbers are in docs/operations.md)
 //   - An hourly check over all 1,530 indexer runs from July to December 2026 would have raised
@@ -52,10 +53,15 @@ const CUSTOM_ID = "hive-runner";
 const BLOCK_SECONDS = 3;
 const KEEP_WEEKS = 6;             // the indexer keeps this many weeks (indexer/index.mjs), so older scores are gone
 const LOOKBACK_S = KEEP_WEEKS * 7 * 86400;
+const TOP_PER_WEEK = 100;         // rows per week in leaderboard.json (indexer/index.mjs)
 const MAX_ACCOUNTS = 25;          // account histories read per check, most recent players first
-const HISTORY_LIMIT = 1000;       // most recent custom_json ops read per account
+// Most recent custom_json ops read per account. For a very active account (other apps' custom_json
+// count too) 1,000 ops may not reach back 6 weeks, so an older score of that player is not checked:
+// a possible missed alert, never a false one.
+const HISTORY_LIMIT = 1000;
 const CUSTOM_JSON = 2 ** 18;      // get_account_history filter bit for custom_json operations
 const TIMEOUT_MS = 30_000;
+const REREAD_MS = 300_000;        // raw.githubusercontent.com caches a file for up to 5 minutes
 
 const own = (obj, key) => (obj && Object.hasOwn(obj, key) ? obj[key] : undefined);
 const hours = (s) => (s / 3600).toFixed(1);
@@ -91,7 +97,7 @@ export function assess({ board, state, head, ops, now, staleHours = 36, watched 
   else {
     const kept = Object.keys(state.weeks).sort();
     const oldestKept = kept.length >= KEEP_WEEKS ? kept[0] : null;   // older weeks were pruned on purpose
-    const missed = [];
+    const missed = [], unpublished = [];
     let recorded = 0, notScanned = 0, rejected = 0;
     for (const op of replay(ops.filter((o) => o.ts <= now))) {
       if (op.ts < now - LOOKBACK_S) continue;
@@ -99,11 +105,20 @@ export function assess({ board, state, head, ops, now, staleHours = 36, watched 
       if (op.block > state.lastBlock) { notScanned++; continue; }     // the next run will reach it
       if (oldestKept && op.week < oldestKept) continue;
       const got = own(own(state.weeks, op.week), op.account);
-      if (got && got.score >= Math.floor(op.payload.score)) recorded++;
-      else missed.push(`@${op.account} scored ${op.payload.score} in block ${op.block} (${op.week})${got ? `, but the leaderboard has ${got.score}` : ""}`);
+      if (!got || got.score < Math.floor(op.payload.score)) {
+        missed.push(`@${op.account} scored ${op.payload.score} in block ${op.block} (${op.week})${got ? `, but the leaderboard has ${got.score}` : ""}`);
+        continue;
+      }
+      recorded++;
+      // The last hop: the checkpoint has the score, but does the file players read show it?
+      const shown = published(board, op.week, op.account, got.score);
+      if (shown !== true) unpublished.push(`@${op.account}'s ${got.score} (${op.week}) is in state.json, but leaderboard.json ${shown}`);
     }
     if (missed.length) {
       problems.push(`missed: ${missed.length} valid score(s) on chain, in blocks the indexer already scanned, never reached the leaderboard: ${missed.slice(0, 5).join("; ")}`);
+    }
+    if (unpublished.length) {
+      problems.push(`unpublished: ${unpublished.length} recorded score(s) are not in the public file the game reads: ${unpublished.slice(0, 5).join("; ")}`);
     }
     const seen = recorded + notScanned + rejected + missed.length;
     const who = watched.length ? `${watched.length} watched account(s)` : "no watched accounts";
@@ -118,6 +133,20 @@ export function assess({ board, state, head, ops, now, staleHours = 36, watched 
     }
   }
   return { status: problems.length ? "silent" : "ok", problems, notes };
+}
+
+// Does leaderboard.json show this account's score for this week, at least as high as state.json has it?
+// Returns true, or what is wrong. The file keeps only the top TOP_PER_WEEK rows of a week, so a score
+// that ranks below a full week's last row is left out on purpose, not lost.
+export function published(board, week, account, score) {
+  const rows = own(board.contests, week);
+  if (!Array.isArray(rows)) return `has no ${week} at all`;
+  const row = rows.find((r) => r?.account === account);
+  if (row && row.score >= score) return true;
+  if (row) return `shows ${row.score}`;
+  const lowest = rows.length ? Math.min(...rows.map((r) => Number(r?.score) || 0)) : 0;
+  if (rows.length >= TOP_PER_WEEK && lowest >= score) return true;
+  return `does not list @${account} in ${week}`;
 }
 
 // What the indexer makes of these ops: each one goes, oldest first, through the indexer's own
@@ -204,18 +233,26 @@ async function main() {
   const extra = (env.HIVE_RUNNER_WATCH_ACCOUNTS || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   const stamp = new Date(now * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 
-  let board, state;
-  try {
-    [board, state] = await Promise.all([load(env.HIVE_RUNNER_DATA_URL || `${RAW}/data/leaderboard.json`),
-                                        load(env.HIVE_RUNNER_STATE_URL || `${RAW}/indexer/state.json`)]);
-  } catch (e) {
-    console.log(`Leaderboard watch, ${stamp}: COULD NOT CHECK\n  could not read the leaderboard files: ${e.message}`);
-    process.exit(2);
-  }
+  const dataUrl = env.HIVE_RUNNER_DATA_URL || `${RAW}/data/leaderboard.json`;
+  const stateUrl = env.HIVE_RUNNER_STATE_URL || `${RAW}/indexer/state.json`;
+  const readBoth = async () => {
+    try { return await Promise.all([load(dataUrl), load(stateUrl)]); } catch (e) {
+      console.log(`Leaderboard watch, ${stamp}: COULD NOT CHECK\n  could not read the leaderboard files: ${e.message}`);
+      process.exit(2);
+    }
+  };
+  let [board, state] = await readBoth();
   const head = await rpc(nodes, "condenser_api.get_dynamic_global_properties", []).then((r) => r?.head_block_number ?? null, () => null);
   const watched = watchList(state, extra);
   const { ops, unread } = await recentScores(nodes, watched);
-  const r = assess({ board, state, head, ops, now, staleHours, watched, unreadAccounts: unread });
+  let r = assess({ board, state, head, ops, now, staleHours, watched, unreadAccounts: unread });
+  // Both files come from one commit, but raw.githubusercontent.com caches each for up to 5 minutes, so
+  // just after a publish one can be newer than the other. Before saying "unpublished", read both again.
+  if (r.problems.some((p) => p.startsWith("unpublished:")) && [dataUrl, stateUrl].some((u) => /^https?:\/\//.test(u))) {
+    await new Promise((res) => setTimeout(res, REREAD_MS));
+    [board, state] = await readBoth();
+    r = assess({ board, state, head, ops, now, staleHours, watched, unreadAccounts: unread });
+  }
 
   if (r.status === "ok" && quiet) process.exit(0);
   const title = { ok: "OK", silent: "SILENT, a person should look", unreadable: "COULD NOT CHECK" }[r.status];
