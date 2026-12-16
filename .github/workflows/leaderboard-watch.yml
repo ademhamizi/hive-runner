@@ -1,0 +1,55 @@
+name: Leaderboard watch
+
+# A red run means the leaderboard has gone silent because something broke; GitHub emails the failure.
+# It stays green when the leaderboard is quiet only because nobody played.
+# Read-only, no secrets: it reads the public leaderboard files and public Hive nodes.
+# What it checks, and why the limits are what they are: docs/operations.md, "Leaderboard watch".
+
+on:
+  schedule:
+    # Every 6 hours, off the quarter hour (see indexer.yml). Scheduled runs are best-effort: a late or
+    # skipped run only delays an alert, it never raises a false one.
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    # Up to 5 min of waiting for raw.githubusercontent.com's cache before an "unpublished" alert, plus
+    # slow Hive nodes: 20 min leaves room, so a slow day is not mistaken for a fault.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Watch tests
+        run: node --test scripts/test/leaderboard-watch.test.mjs
+      # "Could not check" (exit 2) is not "broken" (exit 1). One could-not-check is a warning only: a short
+      # raw.githubusercontent.com outage is nobody's to fix. Two in a row (6 h apart) fail the run, so a
+      # real outage is still red on the next check. The previous result is kept in the Actions cache.
+      - name: Previous check's result
+        uses: actions/cache/restore@v4
+        with:
+          path: .watch-last
+          key: leaderboard-watch-last-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: leaderboard-watch-last-
+      - name: Check the leaderboard
+        run: |
+          prev="$(cat .watch-last 2>/dev/null || echo none)"
+          code=0; node scripts/leaderboard-watch.mjs || code=$?
+          echo "$code" > .watch-last
+          if [ "$code" = 2 ] && [ "$prev" != 2 ]; then
+            echo "::warning title=Leaderboard watch could not check::The leaderboard files could not be read. One miss is allowed; if the next check also cannot read them, it fails."
+            exit 0
+          fi
+          exit "$code"
+      - name: Remember this result
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .watch-last
+          key: leaderboard-watch-last-${{ github.run_id }}-${{ github.run_attempt }}
