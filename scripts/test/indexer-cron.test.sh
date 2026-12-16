@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+# Tests for scripts/indexer-cron.sh. Every path runs against a pretend GitHub (test/fake-gh) and a
+# pretend clock, so no token and no network are needed. Needs bash, flock and timeout (any Linux).
+#
+#   bash scripts/test/indexer-cron.test.sh
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT="${INDEXER_CRON:-$HERE/../indexer-cron.sh}"   # INDEXER_CRON: test another copy
+PASSED=0; FAILED=0; WORLDS=()
+trap 'rm -rf "${WORLDS[@]}"' EXIT
+
+# A fresh world: no state, an active workflow, no runs, a working button, the clock at T.
+world() {
+  W="$(mktemp -d)"; WORLDS+=("$W"); mkdir -p "$W/bin"
+  cp "$HERE/fake-gh" "$W/bin/gh"; chmod +x "$W/bin/gh"
+  printf 'Contest indexer\tactive\n' > "$W/workflows.tsv"
+  : > "$W/runs.tsv"; : > "$W/calls.log"; : > "$W/alerts"; echo ok > "$W/dispatch"
+  echo 'GH_TOKEN=not-a-real-token' > "$W/env"
+  BINPATH="$W/bin:$PATH"
+  T=1800000000
+  echo; echo "== $1"
+}
+
+# One cron tick at time T.   tick [--dry-run | --status]   (ALERT_CMD, if set, replaces the alert command)
+tick() {
+  local acmd="cat >> '$W/alerts'"; if [ -n "${ALERT_CMD:-}" ]; then acmd="$ALERT_CMD"; fi
+  env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
+      HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+      HIVE_RUNNER_ALERT_CMD="$acmd" \
+      "$BASH" "$SCRIPT" "$@" > "$W/out" 2> "$W/err"
+  RC=$?
+}
+later()   { T=$(( T + $1 )); }                                   # the clock moves on
+finish()  {  # finish <run id> <seconds it took> <conclusion>: GitHub completes a run
+  awk -F'\t' -v OFS='\t' -v id="$1" -v s="$2" -v c="$3" '$1 == id { $3 = "completed"; $4 = c; $6 = $5 + s } 1' \
+    "$W/runs.tsv" > "$W/runs.new" && mv "$W/runs.new" "$W/runs.tsv"
+}
+st()      { sed -n "s/^$1=//p" "$W/state/state"; }              # a value from the script's state
+presses() { grep -c '^workflow run' "$W/calls.log"; }
+calls()   { wc -l < "$W/calls.log"; }
+is()      { [ "$1" = "$2" ]; }
+has()     { grep -qF -- "$2" "$1"; }
+not()     { ! "$@"; }
+check() {   # check "<what it proves>" <command...>
+  local what="$1"; shift
+  if "$@"; then PASSED=$(( PASSED + 1 )); echo "  ok    $what"
+  else FAILED=$(( FAILED + 1 )); echo "  FAIL  $what"; echo "        last log line: $(tail -n 1 "$W/state/indexer.log" 2>/dev/null)"; fi
+}
+# A full cycle: press, the run takes <seconds>, the next tick sees the ACK, the clock moves to the next press.
+cycle() { tick; local id; id=$(st pending_id); finish "$id" "$1" success; later $(( $1 + 40 )); tick; T=$(st next_due); }
+
+world "A normal cycle: press, ACK, learn the RTT, stay quiet until due"
+tick
+check "the first tick presses the button" is "$(presses)" 1
+check "and keeps run 1001 as the press in flight" is "$(st pending_id)" 1001
+finish 1001 20 success; later 60; tick
+check "the next tick sees the run finished: that is the ACK" has "$W/state/indexer.log" "ack: run 1001 finished in 20s"
+check "the first sample seeds EstimatedRTT = 20s" is "$(st srtt_ms)" 20000
+check "and DevRTT = 10s (half the first sample)" is "$(st rttvar_ms)" 10000
+check "timeout = 20 + max(60, 4×10) = 80s" is "$(st rto)" 80
+before=$(calls); later 60; tick
+check "a tick before the interval makes no GitHub call" is "$(calls)" "$before"
+check "and prints nothing, so cron stays quiet while healthy" is "$(cat "$W/out" "$W/err")" ""
+later 480; tick
+check "10 minutes after the first press, it presses again" is "$(presses)" 2
+check "its log lives in the user's own state folder (no root needed)" test -s "$W/state/indexer.log"
+check "and is private to that user" is "$(stat -c %a "$W/state/indexer.log")" 600
+
+world "The RTT estimator follows the textbook formulas (RFC 6298)"
+cycle 20; cycle 30
+check "after 20s, 30s: EstimatedRTT = 7/8·20 + 1/8·30 = 21.25s" is "$(st srtt_ms)" 21250
+check "DevRTT = 3/4·10 + 1/4·|20 − 30| = 10s" is "$(st rttvar_ms)" 10000
+cycle 12
+check "after 12s: EstimatedRTT = 7/8·21.25 + 1/8·12 = 20.09s" is "$(st srtt_ms)" 20093
+check "DevRTT = 3/4·10 + 1/4·|21.25 − 12| = 9.81s" is "$(st rttvar_ms)" 9812
+check "timeout = 20.09 + max(60, 39.2) = 80s: the 60s tick (G) is the floor" is "$(st rto)" 80
+cycle 903
+check "one slow run (903s, the slowest real run) widens DevRTT to 228s" is "$(st rttvar_ms)" 228085
+check "so the timeout grows to 130.5 + 4·228.1 = 1042s, without a code change" is "$(st rto)" 1042
+
+world "Weak spot 1, carrier sense: a queued or running run means the line is busy"
+printf '900\tschedule\tqueued\t-\t%s\t%s\n' $(( T - 30 )) $(( T - 30 )) > "$W/runs.tsv"
+tick
+check "no press while GitHub's own run is queued" is "$(presses)" 0
+check "and the log says why" has "$W/state/indexer.log" "run 900 (schedule) is queued, the line is busy"
+sed -i 's/\tqueued\t/\tin_progress\t/' "$W/runs.tsv"; later 60; tick
+check "no press while it is running either" is "$(presses)" 0
+finish 900 40 success; later 60; tick
+check "once it is done, it presses" is "$(presses)" 1
+
+world "Weak spot 1, stop-and-wait: never a second press while the first is unacknowledged"
+tick; later 600; tick; later 600; tick
+check "run 1001 stays queued for 20 minutes: still only 1 press" is "$(presses)" 1
+check "and it is reported as late" has "$W/state/indexer.log" "late: run 1001 is still queued after 1200s"
+before=$(calls); later 600; tick
+check "while waiting, a tick only asks about runs: 1 GitHub call" is "$(( $(calls) - before ))" 1
+
+world "Weak spot 2, lock: a second copy leaves at once"
+mkdir -p "$W/state"; flock "$W/state/lock" sleep 3 & sleep 0.5
+tick; wait
+check "with the lock held, the tick skips" has "$W/state/indexer.log" "skip: the previous tick is still running (lock held)"
+check "and does not touch GitHub" is "$(calls)" 0
+
+world "Weak spot 2, timeout: a GitHub call that never answers is cut off"
+echo hang > "$W/dispatch"
+start=$(date +%s); tick; took=$(( $(date +%s) - start ))
+check "the hung call is cut after 2s (took ${took}s in total)" test "$took" -lt 10
+check "it is a failure, with the cause named" has "$W/state/indexer.log" "fail #1: could not press 'Run workflow': GitHub did not answer within 2s"
+check "the next try waits 2 minutes" is "$(st next_due)" $(( T + 120 ))
+
+world "Found by the real test: the network dies while a press waits for its ACK"
+tick; echo hang > "$W/runlist"; later 60; tick
+check "the hung check is a failure" is "$(st fails)" 1
+check "and the press is still in flight, not forgotten" is "$(st pending_id)" 1001
+later 60; : > "$W/calls.log"; tick
+check "a minute later it does not ask again: checks back off too" is "$(calls)" 0
+check "so one hang is not counted again every minute" is "$(st fails)" 1
+rm "$W/runlist"; finish 1001 20 success; later 60; tick
+check "when the network is back, the ACK is still received" has "$W/state/indexer.log" "ack: run 1001 finished in 20s"
+check "and the press schedule was not pushed back" is "$(st next_due)" $(( T - 180 + 600 ))
+
+world "Lost press: timeout, retransmission, Karn's rule"
+echo lost > "$W/dispatch"
+tick; later 60; tick
+check "inside the timeout it just waits" is "$(st fails)" 0
+later 300; tick
+check "after the 300s timeout the press is declared lost" has "$W/state/indexer.log" "lost: no run appeared within 300s of the press"
+check "the timer doubles (RFC 6298 §5.5): 600s" is "$(st rto)" 600
+check "the next press is marked as a retransmission" is "$(st retried)" 1
+echo ok > "$W/dispatch"; later 120; tick
+id=$(st pending_id); finish "$id" 25 success; later 60; tick
+check "the retransmitted press is acknowledged" has "$W/state/indexer.log" "ack: run $id finished in 25s; no RTT sample (Karn's rule"
+check "Karn's rule: its time is not used as an RTT sample" is "$(st srtt_ms)" 0
+check "the failure count resets after the ACK" is "$(st fails)" 0
+
+world "NAK: a run that fails counts as a failure"
+tick; finish 1001 15 failure; later 60; tick
+check "the failed run is a NAK, with its link" has "$W/state/indexer.log" "nak: run 1001 ended 'failure' (https://github.com/hdev-core/hive-runner/actions/runs/1001)"
+check "counted as failure #1" is "$(st fails)" 1
+
+world "Weak spot 3, expired token: back off, alert a human once, report recovery"
+echo 'fail:HTTP 401: Bad credentials (https://api.github.com/repos/hdev-core/hive-runner/actions/workflows)' > "$W/dispatch"
+tick; w1=$(( $(st next_due) - T )); T=$(st next_due)
+tick; w2=$(( $(st next_due) - T )); T=$(st next_due)
+tick
+check "the cause is named in plain words" has "$W/state/indexer.log" "the token was rejected (expired or revoked?)"
+check "retries back off: 2 minutes, then 4" is "$w1 $w2" "120 240"
+check "after 3 failures in a row, a human is alerted" has "$W/alerts" "3 failures in a row, so the leaderboard is not updating"
+check "the alert is also printed, so cron's MAILTO emails it" has "$W/err" "3 failures in a row"
+T=$(st next_due); tick
+check "a 4th failure does not alert again" is "$(wc -l < "$W/alerts")" 1
+check "and the wait stops growing at the normal 10 minutes" is "$(( $(st next_due) - T ))" 600
+echo ok > "$W/dispatch"; T=$(st next_due); tick; finish "$(st pending_id)" 20 success; later 60; tick
+check "when it works again, a 'recovered' message" has "$W/alerts" "recovered: run"
+check "two messages in total, not one every minute" is "$(wc -l < "$W/alerts")" 2
+
+world "Weak spot 5, keepalive: GitHub disabled the workflow after 60 quiet days"
+printf 'Contest indexer\tdisabled_inactivity\n' > "$W/workflows.tsv"
+tick
+check "it switches the workflow back on" grep -q '^workflow enable' "$W/calls.log"
+check "tells a human it did" has "$W/alerts" "re-enabled 'Contest indexer'"
+check "and carries on with the press" is "$(presses)" 1
+
+world "Weak spot 5, but a person disabled the workflow on purpose"
+printf 'Contest indexer\tdisabled_manually\n' > "$W/workflows.tsv"
+tick
+check "it does not switch it back on" not grep -q '^workflow enable' "$W/calls.log"
+check "and does not press" is "$(presses)" 0
+check "a person's decision is not an error: no failure counted" is "$(st fails)" 0
+
+world "Older gh that does not report the run id: take the first new dispatch run"
+echo ok-no-url > "$W/dispatch"; tick
+check "the press is kept with an unknown id" is "$(st pending_id)" 0
+finish 1001 18 success; later 60; tick
+check "the first dispatch run newer than the press is acknowledged" has "$W/state/indexer.log" "ack: run 1001 finished in 18s"
+
+world "Found by review: a lost press is never ACKed by a run that finished before it"
+printf '900\tworkflow_dispatch\tcompleted\tsuccess\t%s\t%s\n' $(( T - 30 )) $(( T - 10 )) > "$W/runs.tsv"
+echo lost > "$W/dispatch"      # GitHub accepts the press, no run ever appears
+tick; later 60; tick
+check "run 900 existed before the press, so it is not taken as the ACK" not has "$W/state/indexer.log" "ack: run 900"
+check "and its time is not used as an RTT sample" is "$(st srtt_ms)" 0
+later 300; tick
+check "after the timeout the press is declared lost" has "$W/state/indexer.log" "lost: no run appeared within 300s"
+echo ok-no-url > "$W/dispatch"; T=$(st next_due); tick; finish 1002 20 success; later 60; tick
+check "the retransmitted press is matched to its own new run, 1002" has "$W/state/indexer.log" "ack: run 1002 finished in 20s"
+
+world "Found by review: a run stuck in the queue for 12 hours (the reviewer's probe)"
+tick; start=$T; alert_at=""
+for i in $(seq 720); do   # one tick a minute, as cron runs it; run 1001 never leaves the queue
+  later 60; tick
+  if [ -z "$alert_at" ] && [ -s "$W/alerts" ]; then alert_at=$(( T - start )); fi
+  if [ "$i" = 660 ]; then calls_11h=$(calls); fi
+done
+check "12 hours later, still only the one press" is "$(presses)" 1
+check "a stuck run is not a failure: none counted" is "$(st fails)" 0
+check "quiet for the first 3 hours: a short outage is nobody's to fix" test "$alert_at" -ge 10800
+check "then one alert, at the first check after 3 hours" test "$alert_at" -le $(( 10800 + 600 ))
+check "it names the run and what to do" has "$W/alerts" "stuck: run 1001 has been queued for 3h 00m"
+check "one alert in 12 hours, not one per tick" is "$(wc -l < "$W/alerts")" 1
+check "late checks back off to every 10 min: 6 GitHub calls in the last hour, not 60" is "$(( $(calls) - calls_11h ))" 6
+finish 1001 20 success; later 600; tick
+check "when the run finally finishes, a 'recovered' message" has "$W/alerts" "recovered: run 1001 finished fine after 12h"
+check "two messages in total" is "$(wc -l < "$W/alerts")" 2
+
+world "Point 6 from review: GitHub's own run stuck in the queue for 12 hours, nothing of ours in flight"
+printf '900\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" > "$W/runs.tsv"
+tick; start=$T; alert_at=""
+for i in $(seq 720); do   # one tick a minute; run 900 never leaves the queue
+  later 60; tick
+  if [ -z "$alert_at" ] && [ -s "$W/alerts" ]; then alert_at=$(( T - start )); fi
+  if [ "$i" = 660 ]; then calls_11h=$(calls); fi
+done
+check "12 hours later, no press: the line was busy all along" is "$(presses)" 0
+check "a busy line is not our failure: none counted" is "$(st fails)" 0
+check "quiet for the first 3 hours" test "$alert_at" -ge 10800
+check "then one alert, at the first check after 3 hours" test "$alert_at" -le $(( 10800 + 600 ))
+check "it says how long, names the run and what to do" has "$W/alerts" "stuck: the line has been busy for 3h 0"
+check "  (the run named)" has "$W/alerts" "run 900 (schedule) is queued, so no press can go out"
+check "one alert in 12 hours, not one per tick" is "$(wc -l < "$W/alerts")" 1
+check "checks back off to every 10 min: 12 GitHub calls in the last hour, not 120" is "$(( $(calls) - calls_11h ))" 12
+finish 900 20 success; later 600; tick
+check "when the line frees, a 'recovered' message" has "$W/alerts" "recovered: the line is free again after 12h"
+check "two messages in total" is "$(wc -l < "$W/alerts")" 2
+check "and the press goes out" is "$(presses)" 1
+
+# The reviewer's probe on 8db2e60: one run jams the line and GitHub queues a new scheduled run
+# behind it every 15 minutes. Keyed to the newest blocker, that never alerted in 12 hours.
+world "Re-review of 8db2e60: runs queueing behind a jam do not restart the clock"
+cycle 20                                                 # a healthy press first: a success on record
+printf '900\tschedule\tin_progress\t-\t%s\t%s\n' "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+start=$(st last_success); alert_at=""; calls_0=$(calls); id=901   # the clock runs from the last success
+for i in $(seq 720); do                                  # 12 hours of one-minute ticks
+  later 60
+  if [ $(( i % 15 )) = 0 ]; then                        # a scheduled run queues behind the jam
+    printf '%s\tschedule\tqueued\t-\t%s\t%s\n' "$id" "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+    id=$(( id + 1 ))
+  fi
+  tick
+  if [ -z "$alert_at" ] && [ -s "$W/alerts" ]; then alert_at=$(( T - start )); fi
+done
+check "the alert fires: one, a little after 3 hours without a success" test -n "$alert_at"
+check "  not before 3 hours after it" test "${alert_at:-0}" -ge 10800
+check "  and within one check of it" test "${alert_at:-0}" -le $(( 10800 + 600 ))
+check "  once in 12 hours" is "$(wc -l < "$W/alerts")" 1
+check "it names the run holding the line, not the newest in the queue" has "$W/alerts" "run 900 (schedule) is in_progress"
+check "and says how many wait behind it" has "$W/alerts" "more waiting behind it"
+check "the backoff reaches its steady state: ~144 calls in 12 hours, not 292" test $(( $(calls) - calls_0 )) -le 160
+check "no press went out behind the jam" is "$(presses)" 1
+
+world "Re-review of 8db2e60: a jam that outlasts the 20-run list is still caught"
+cycle 20                                                 # the only success, soon pushed off the list
+printf '900\tschedule\tin_progress\t-\t%s\t%s\n' "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+for i in $(seq 30); do                                   # 30 runs queue behind it: run 900 and the success drop off
+  printf '%s\tschedule\tqueued\t-\t%s\t%s\n' $(( 900 + i )) "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+done
+for i in $(seq 200); do later 60; tick; done             # 3h 20m
+check "the success is remembered after it left the list" test "$(st last_success)" -gt 0
+check "one alert, though no run on the list is the one jamming" is "$(wc -l < "$W/alerts")" 1
+check "it reports how long since the last success" has "$W/alerts" "no indexer run has finished successfully for 3h"
+
+# The case the old per-run clock was defending, re-pointed at the new rule: a success in between
+# means the leaderboard did update, so a new jam starts from there.
+world "Re-review of 8db2e60: a run that succeeds in between resets the clock"
+printf '900\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" > "$W/runs.tsv"
+tick
+for i in $(seq 150); do later 60; tick; done            # run 900 jams the line for 2.5 hours
+finish 900 9000 cancelled
+printf '901\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+later 60; finish 901 60 success                          # run 901 takes over and succeeds
+printf '902\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" | cat - "$W/runs.tsv" > "$W/runs.new"; mv "$W/runs.new" "$W/runs.tsv"
+for i in $(seq 150); do later 60; tick; done            # then run 902 jams for another 2.5 hours
+check "5 hours busy, but a run succeeded 2.5 hours ago: no alert" not test -s "$W/alerts"
+check "the success was seen" test "$(st last_success)" -gt 0
+for i in $(seq 40); do later 60; tick; done
+check "3 hours after that success, one alert" has "$W/alerts" "no indexer run has finished successfully for 3h"
+check "naming run 902" has "$W/alerts" "run 902 (schedule) is queued"
+
+world "Nit from re-review: a run already stuck at install counts from its creation"
+printf '900\tschedule\tqueued\t-\t%s\t%s\n' $(( T - 7200 )) $(( T - 7200 )) > "$W/runs.tsv"   # queued 2 hours ago
+tick; start=$T; alert_at=""
+for i in $(seq 90); do later 60; tick; if [ -z "$alert_at" ] && [ -s "$W/alerts" ]; then alert_at=$(( T - start )); fi; done
+check "the alert comes about 1 hour after install, not 3" test -n "$alert_at"
+check "  between 1 hour and one check later" test "${alert_at:-0}" -ge 3600 -a "${alert_at:-0}" -le $(( 3600 + 600 ))
+
+world "Point 6 from review: a schedule run queued behind our press does not disturb its ACK"
+tick                                                                    # press: run 1001 in flight
+printf '2000\tschedule\tqueued\t-\t%s\t%s\n' "$T" "$T" >> "$W/runs.tsv"  # GitHub's own run queues behind it
+finish 1001 20 success; later 60; tick
+check "our run is still ACKed, with its RTT sample" has "$W/state/indexer.log" "ack: run 1001 finished in 20s; EstimatedRTT"
+check "and nothing is left in flight" is "$(st pending_since)" 0
+later 540; tick
+check "then the schedule run holds the line, tracked on its own" is "$(st busy_id)" 2000
+check "and no press goes out behind it" is "$(presses)" 1
+
+world "Nit from review: a slow alert command is not cut off by the GitHub time limit"
+printf 'Contest indexer\tdisabled_inactivity\n' > "$W/workflows.tsv"
+ALERT_CMD="sleep 3; cat >> '$W/alerts'" tick   # GitHub calls get 2s here; this alert takes 3s
+check "the alert still arrives" has "$W/alerts" "re-enabled 'Contest indexer'"
+check "and is not logged as failed" not has "$W/state/indexer.log" "ALERT_CMD failed"
+
+world "Missing pieces are named, not hidden"
+: > "$W/env"; tick
+check "no token: says where it belongs" has "$W/state/indexer.log" "GH_TOKEN is not set; put it in $W/env"
+world "Missing gh"
+mkdir "$W/nogh"; for t in date flock timeout mkdir cat mv wc tr cut sh sed; do ln -s "$(command -v "$t")" "$W/nogh/$t"; done
+BINPATH="$W/nogh"; tick
+check "no gh: says how to get it" has "$W/state/indexer.log" "gh is not installed: https://cli.github.com"
+world "Workflow name is wrong"
+printf 'Something else\tactive\n' > "$W/workflows.tsv"; tick
+check "says the workflow was not found" has "$W/state/indexer.log" "no workflow named 'Contest indexer' in hdev-core/hive-runner"
+
+world "A typo in a setting stops it with a clear message"
+export HIVE_RUNNER_INTERVAL=10m; tick; unset HIVE_RUNNER_INTERVAL
+check "it names the setting and the bad value" has "$W/err" "HIVE_RUNNER_INTERVAL must be a whole number, not '10m'"
+check "and never reaches GitHub" not test -s "$W/calls.log"
+
+world "--dry-run does every check but changes nothing"
+tick --dry-run
+check "it says it would press" has "$W/out" "dry-run: every check passed; would press 'Run workflow' on hdev-core/hive-runner"
+check "but never presses" is "$(presses)" 0
+check "and writes no state" test ! -f "$W/state/state"
+check "nor a log: its lines go to the screen only" test ! -f "$W/state/indexer.log"
+check "the only file it leaves is the empty lock" is "$(ls "$W/state")" lock
+
+world "--status shows what it has learnt"
+cycle 20; later 30; tick --status
+check "EstimatedRTT, DevRTT and timeout are shown" has "$W/out" "EstimatedRTT    20.0s, DevRTT 10.0s"
+sed 's/^/        /' "$W/out"
+
+echo
+echo "$PASSED passed, $FAILED failed"
+[ "$FAILED" = 0 ]
