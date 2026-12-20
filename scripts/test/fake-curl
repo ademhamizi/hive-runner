@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# A pretend `curl` for testing indexer-cron.sh's adaptive mode (HIVE_RUNNER_ADAPTIVE=1): no network.
+# It serves $FAKE_GH_DIR/board as the public leaderboard.json. If that file says fail or hang, it fails
+# (as on an HTTP error) or never answers. Every call is appended to calls.log, like fake-gh's.
+set -u
+d="${FAKE_GH_DIR:?FAKE_GH_DIR is not set}"
+echo "curl $*" >> "$d/calls.log"
+case "$(head -n 1 "$d/board" 2>/dev/null)" in
+  fail) echo "curl: (22) The requested URL returned error: 503" >&2; exit 22 ;;
+  hang) exec sleep 30 ;;
+esac
+cat "$d/board"
