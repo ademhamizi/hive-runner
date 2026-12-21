@@ -16,6 +16,9 @@ import { markPlayed, recordRun, getStreak, getQuests, getDailyBonusLives } from 
 import { resolveCosmetics, applyRun, getLevelInfo, ownedIds, getEquipped, equip, getMilestones } from "./cosmetics/progression.ts";
 import { byType, byId, unlockLabel, perkLabel, TYPES, type CosmeticType } from "./cosmetics/catalog.ts";
 import { sound } from "./audio/sound.ts";
+import { evaluate, newlyUnlocked, type AchievementView } from "./achievements/achievements.ts";
+import { fetchChainRuns } from "./achievements/chain.ts";
+import { factsFor, addLocalRun, cacheChainRuns } from "./achievements/store.ts";
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -290,6 +293,80 @@ function showToast(msg: string) {
   setTimeout(() => toast.classList.remove("show"), 2200);
 }
 
+// --- achievements: lifetime milestones, derived from the chain + this browser's runs -------
+const achEl = $("achievements");
+const achToggle = $("achievements-toggle");
+const achCount = $("achievements-count");
+const achList = $("achievements-list") as HTMLUListElement;
+const achNote = $("achievements-note");
+const achToast = $("ach-toast");
+let achAccount = "";        // whose achievements are shown ("" = a guest)
+let achViews: AchievementView[] = evaluate(factsFor(""));
+let achNoteText = "Sign in with your Hive account to count your posted scores too. Ranked runs in this browser count already.";
+let achToastTimer = 0;
+achToggle.addEventListener("click", () => {
+  achToggle.setAttribute("aria-expanded", String(achEl.classList.toggle("open")));
+});
+
+function renderAchievements() {
+  achCount.textContent = `${achViews.filter((v) => v.unlocked).length}/${achViews.length}`;
+  achList.replaceChildren(...achViews.map((v) => {
+    const li = el("li", `ach ${v.unlocked ? "unlocked" : "locked"}`);
+    const num = v.unlocked ? "✓" : `${v.progress.toLocaleString()}/${v.target.toLocaleString()}${v.unit ? " " + v.unit : ""}`;
+    const text = el("span", "atext");
+    text.append(el("span", "atitle", v.title), el("span", "adesc", ` · ${v.description}`));
+    const bar = el("span", "abar");
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-label", `${v.title} progress`);
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", String(v.target));
+    bar.setAttribute("aria-valuenow", String(v.progress));
+    const fill = el("span", "afill");
+    fill.style.width = `${Math.round((v.progress / v.target) * 100)}%`;
+    bar.append(fill);
+    const numEl = el("span", "anum", num);
+    if (v.proof) numEl.title = `Proved on chain: block ${v.proof.block.toLocaleString()}`;
+    li.append(el("span", "aicon", v.unlocked ? v.icon : "🔒"), text, numEl, bar);
+    return li;
+  }));
+  achNote.textContent = achNoteText;
+}
+
+// Recompute from the facts. With `announce`, badges that just changed to unlocked get the toast.
+function refreshAchievements(announce: boolean) {
+  const after = evaluate(factsFor(achAccount));
+  const fresh = announce ? newlyUnlocked(achViews, after) : [];
+  achViews = after;
+  renderAchievements();
+  if (fresh.length) {
+    achToast.textContent = `🏅 Achievement unlocked: ${fresh.map((v) => v.title).join(", ")}`;
+    achToast.classList.add("show");
+    clearTimeout(achToastTimer);
+    achToastTimer = window.setTimeout(() => achToast.classList.remove("show"), 3500);
+  }
+}
+
+// Read the account's posted runs from the chain. The cached read shows at once; the fresh one
+// replaces it. A first load stays quiet (no toasts for badges earned earlier or on another device).
+async function loadChainAchievements(account: string, announce: boolean) {
+  achAccount = account;
+  achNoteText = "Reading your posted scores from Hive…";
+  refreshAchievements(false);
+  try {
+    const { runs, complete } = await fetchChainRuns(account);
+    if (achAccount !== account) return; // signed out or switched meanwhile
+    cacheChainRuns(account, runs);
+    const here = factsFor(account).local.length;
+    achNoteText = `From your ${runs.length} posted ${runs.length === 1 ? "score" : "scores"} on Hive and ${here} ranked ${here === 1 ? "run" : "runs"} in this browser${complete ? "" : " (your oldest history was not read)"}.`;
+    refreshAchievements(announce);
+  } catch {
+    if (achAccount !== account) return;
+    achNoteText = "Couldn't read your posted scores from Hive just now, so this shows your last read and this browser's runs.";
+    renderAchievements();
+  }
+}
+renderAchievements();
+
 // --- story intro (Keepers of the Chain) — skippable, shown once, replayable via 📖 Story ----
 const introEl = $("intro");
 const showIntro = () => { introEl.style.display = "flex"; };
@@ -483,6 +560,7 @@ async function loadHive(user: string) {
     logoutBtn.style.display = "inline-block";
     renderContest(); // highlight the player's row / standing now that we know who they are
     updatePostBtn();
+    void loadChainAchievements(user, false); // their posted runs, re-read from the chain
     void loadEnergy(user); // real on-chain energy powers the next run
   } catch {
     hiveStatus.textContent = "couldn't load @" + user;
@@ -565,6 +643,8 @@ postScoreBtn.addEventListener("click", async () => {
     if (finishedRun === run) finishedRun = null; // posted — nothing left to post until the next run ends
     openContest();
     renderContest();
+    // the op needs a few blocks to show in account history; then "On the chain" can unlock
+    setTimeout(() => { if (achAccount === run.account) void loadChainAchievements(run.account, true); }, 20_000);
   }
   updatePostBtn();
 });
@@ -724,6 +804,11 @@ function onState(s: EngineState) {
     if (prog.leveledUp) showToast(`⭐ Level ${prog.newLevel}!`);
     for (const c of prog.newlyUnlocked) showToast(`🎁 Unlocked: ${c.name}`);
     renderWardrobe();
+    // achievements count ranked runs only: the same rules as the contest (no trail perks)
+    if (runStart?.ranked) {
+      addLocalRun(runStart.account, { score: s.score, level: s.level, durationMs: s.elapsed, postCoins: postCoinsThisRun, ts: Math.floor(Date.now() / 1000) });
+      if (runStart.account === achAccount) refreshAchievements(true);
+    }
     setOverlay("playagain");
     updatePauseBtn();
     updatePostBtn();
