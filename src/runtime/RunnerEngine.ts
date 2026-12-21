@@ -130,6 +130,7 @@ export class RunnerEngine {
   private blockOps = 24;
   private tally = emptyTally();                // the run report's numbers (shared with state.tally)
   private witnessesSeen = new Set<string>();
+  private startHead: number | null = null;     // the chain head when this run began: only later blocks count
 
   private state: EngineState;
   private sx: number;
@@ -330,18 +331,29 @@ export class RunnerEngine {
   private pollHive() {
     if (!this.hiveFeed) return;
     this.blockText.text = this.hiveFeed.blockNum ? `⛓ Hive #${this.hiveFeed.blockNum}` : "⛓ connecting…";
-    const nb = this.hiveFeed.pollNewBlock();
-    if (nb && this.phase === "play") this.onNewBlock(nb);
+    // The head when the run began. A block fetched before that (still queued from the ready scene) was
+    // not sealed while you ran, so it never enters the report.
+    this.startHead ??= this.hiveFeed.blockNum;
+    const blocks = this.hiveFeed.takeNewBlocks();
+    if (this.phase !== "play") return;
+    // Every queued block counts toward the report, including those sealed while the run was paused;
+    // only the newest drops a coin and sets the hazards, exactly as when the feed held one block.
+    for (const b of blocks) if (b.num > this.startHead) this.tallyBlock(b);
+    const nb = blocks.at(-1);
+    if (nb) this.onNewBlock(nb);
   }
 
   // Each real Hive block => a pulse + a floating "block coin"; a big real transfer => a golden whale coin.
-  private onNewBlock(info: BlockInfo) {
-    this.pulse();
-    // the report's "chain you carried": every real block sealed while you were running
+  // The report's "chain you carried": each real block sealed during the run that the game read.
+  private tallyBlock(info: BlockInfo) {
     const t = this.tally;
     t.blocks += 1; t.ops += info.opCount; t.lastBlock = info.num;
     if (!t.firstBlock) t.firstBlock = info.num;
     if (info.witness) { this.witnessesSeen.add(info.witness); t.witnesses = this.witnessesSeen.size; }
+  }
+
+  private onNewBlock(info: BlockInfo) {
+    this.pulse();
     sound.blockArrived(info.opCount); // the chain's heartbeat: a soft tick pitched by this block's size
     // This block now shapes the next few seconds of obstacles, not just the coin it drops.
     this.blockOps = info.opCount;

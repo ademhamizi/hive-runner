@@ -312,10 +312,19 @@ const POST_CARD_MS = 8000;
 const postCardOpen = () => postCard.classList.contains("show");
 let cardPost: HivePost | null = null;
 const hidePostCard = () => postCard.classList.remove("show");
-function showPostCard(post: HivePost, points = 0) {
-  postCoinsThisRun++; // a post-coin was just collected (drives a daily quest)
+// `collected` is false only for the ?pt=1 dev preview: a post nobody grabbed is neither counted nor saved.
+function showPostCard(post: HivePost, points = 0, collected = true) {
   const author = isAccountName(post.author) ? post.author : "";
-  if (author) { cardPost = post; runPosts.push(post); savePost(post); renderReadingList(); } // kept to read after the run
+  cardPost = author ? post : null; // never leave the previous post behind for this card's click
+  if (collected) {
+    postCoinsThisRun++; // a post-coin was just collected (drives a daily quest)
+    if (author) {
+      // kept to read after the run; the feed repeats posts, so the report lists each one once
+      if (!runPosts.some((p) => postKey(p) === postKey(post))) runPosts.push(post);
+      savePost(post);
+      renderSavedCount();
+    }
+  }
   pcLink.href = author
     ? `https://peakd.com/@${author}` + (post.permlink ? "/" + encodeURIComponent(post.permlink) : "")
     : "https://peakd.com";
@@ -332,7 +341,7 @@ function showPostCard(post: HivePost, points = 0) {
     post.minutes ? `⏱ ${post.minutes} min read` : "",
   ].filter(Boolean).join("  ·  ") || "Just posted: be one of the first readers";
   const gain = el("span", "pc-gain", points ? `+${points} pts ` : "");
-  gain.append(el("small", "", `· #${postCoinsThisRun} this run · saved to 📚`));
+  gain.append(el("small", "", collected ? `· #${postCoinsThisRun} this run · saved to 📚` : "· preview, not saved"));
   const cta = el("span", "pc-cta");
   cta.append(el("span", "pc-key", "Read · Enter ↵"), el("span", "pc-touch", "Tap to read"));
   const foot = el("span", "pc-foot");
@@ -352,59 +361,84 @@ function onPostOpened() {
   pcLink.querySelector(".pc-cta")?.replaceChildren("Opened ✓");
   if (cardPost) postOpened(cardPost);
 }
-// A post opened from the card, the run report or the Reading list counts as read.
+// A post opened from the card, the run report or the saved list counts as read.
 function postOpened(p: HivePost) {
   markRead(postKey(p));
-  setTimeout(renderReadingList, 0); // after the click has opened the link
+  if (savedDialog.open) setTimeout(renderSavedList, 0); // after the click has opened the link
 }
 
-// --- Reading list: posts collected in runs, kept to read later ----------------------------
-const readingEl = $("reading");
-const readingToggle = $("reading-toggle");
-const readingListEl = $("reading-list");
-const readingClear = $("reading-clear") as HTMLButtonElement;
-readingToggle.addEventListener("click", () => {
-  readingToggle.setAttribute("aria-expanded", String(readingEl.classList.toggle("open")));
-});
-readingClear.addEventListener("click", () => { clearReadingList(); renderReadingList(); });
+// --- 📚 Saved posts: every post collected in a run, kept to read later ---------------------
+// No resident panel: a small "📚 N saved" button (here, and in the run report) opens the list in a
+// dialog. The list is only built when it is opened, so a pickup mid-run costs one count update.
+const savedOpenBtn = $("saved-open") as HTMLButtonElement;
+const savedDialog = $("saved") as HTMLDialogElement;
+const savedListEl = $("saved-list");
+const savedClear = $("saved-clear") as HTMLButtonElement;
+const savedPosts = () => getReadingList().filter((p) => isAccountName(p.author));
+function renderSavedCount() {
+  const n = savedPosts().length;
+  savedOpenBtn.hidden = n === 0;
+  savedOpenBtn.textContent = `📚 ${n} saved`;
+}
+function openSaved() {
+  renderSavedList();
+  if (!savedDialog.open) savedDialog.showModal(); // modal: focus moves in, Esc closes, the page is inert
+}
+savedOpenBtn.addEventListener("click", openSaved);
+$("saved-close").addEventListener("click", () => savedDialog.close());
+savedDialog.addEventListener("close", () => { renderSavedCount(); if (runReportEl.classList.contains("show")) runReportEl.focus(); });
+savedClear.addEventListener("click", () => { clearReadingList(); renderSavedList(); });
 function ago(ts: number): string {
   const m = Math.round((Date.now() - ts) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
 }
-function renderReadingList() {
-  const list = getReadingList().filter((p) => isAccountName(p.author));
+function renderSavedList() {
+  const list = savedPosts();
+  renderSavedCount(); // a remove or "Clear all" updates the button at once
   const unread = list.filter((p) => !p.read).length;
-  $("reading-count").textContent = !list.length ? "empty" : unread ? `${unread} unread` : `${list.length} read`;
-  readingClear.hidden = !list.length;
+  $("saved-count").textContent = !list.length ? "empty" : unread ? `${list.length} saved · ${unread} unread` : `${list.length} saved · all read`;
+  savedClear.hidden = !list.length;
   if (!list.length) {
-    readingListEl.replaceChildren(el("li", "rl-empty", "Grab the purple 📝 coins in a run: each one is a real Hive post, saved here to read later."));
+    savedListEl.replaceChildren(el("li", "rl-empty", "Grab the purple 📝 coins in a run: each one is a real Hive post, saved here to read later."));
     return;
   }
-  readingListEl.replaceChildren(...list.map((p) => {
+  savedListEl.replaceChildren(...list.map((p) => {
     const li = el("li", p.read ? "rl-item read" : "rl-item");
     const a = el("a", "rl-link");
     a.href = postUrl(p); a.target = "_blank"; a.rel = "noopener noreferrer";
     const img = el("img", ""); img.src = avatarUrl(p.author); img.alt = ""; img.loading = "lazy";
     const txt = el("span", "rl-txt");
-    txt.append(el("span", "rl-title", p.title),
+    const title = el("span", "rl-title", p.title);
+    title.dir = "auto"; // right-to-left titles set their own direction
+    txt.append(title,
       el("span", "rl-by", `@${p.author}${p.community ? " · " + p.community : ""} · ${ago(p.savedAt)}${p.read ? " · ✓ read" : ""}`));
     a.append(img, txt);
     a.addEventListener("click", () => postOpened(p));
     const x = el("button", "rl-x", "✕");
     x.type = "button"; x.title = "Remove"; x.setAttribute("aria-label", `Remove "${p.title}"`);
-    x.addEventListener("click", () => { removePost(postKey(p)); renderReadingList(); });
+    x.addEventListener("click", () => { removePost(postKey(p)); renderSavedList(); });
     li.append(a, x);
     return li;
   }));
 }
-renderReadingList();
+renderSavedCount();
 
 // --- Run report: shown over the stage when a run ends -------------------------------------
 const runReportEl = $("run-report");
 // Closing the report leaves the finished scene with the usual "Play again" button.
 function closeRunReport() {
   hideRunReport(runReportEl);
-  if (lastGameOver) setOverlay("playagain");
+  if (lastGameOver) { setOverlay("playagain"); overlayBtn.focus(); }
+}
+// While the report is up it holds keyboard focus: Tab cycles inside it, so nothing it covers
+// (the page controls, the username box) can be reached or typed into.
+function trapReportFocus(e: KeyboardEvent) {
+  e.preventDefault();
+  const items = [...runReportEl.querySelectorAll<HTMLElement>("a[href], button:not([disabled])")];
+  if (!items.length) { runReportEl.focus(); return; }
+  const i = items.indexOf(document.activeElement as HTMLElement); // -1: the report itself, or anything outside it
+  const next = i === -1 ? (e.shiftKey ? items.length - 1 : 0) : (i + (e.shiftKey ? items.length - 1 : 1)) % items.length;
+  items[next].focus();
 }
 pcLink.addEventListener("click", onPostOpened);
 pcClose.addEventListener("click", hidePostCard);
@@ -704,7 +738,9 @@ async function boot() {
   renderMute();
   muteBtn.addEventListener("click", toggleMute);
   addEventListener("keydown", (e) => {
+    if (savedDialog.open) return; // the saved list is a native modal: it handles its own keys (Esc closes it)
     const t = e.target as HTMLElement | null;
+    if (e.key === "Tab" && runReportEl.classList.contains("show")) { trapReportFocus(e); return; }
     const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     if (typing) return;
     if (e.key === "m" || e.key === "M") toggleMute();
@@ -715,8 +751,9 @@ async function boot() {
       onPostOpened();
     } else if (e.key === "Escape" && postCardOpen()) hidePostCard();
     else if (e.key === "Escape" && runReportEl.classList.contains("show")) closeRunReport();
-    // the run report: Enter plays again (unless a link or button in it has focus)
-    else if (e.key === "Enter" && !e.repeat && runReportEl.classList.contains("show") && !(t instanceof Element && t.closest("a, button"))) {
+    // the run report: Enter plays again. Focus stays inside the report, so the only exception is a link or
+    // button in it, where Enter does what that control says (open the post, enter the contest, close).
+    else if (e.key === "Enter" && !e.repeat && runReportEl.classList.contains("show") && !(t instanceof Element && runReportEl.contains(t) && t.closest("a, button"))) {
       e.preventDefault();
       overlayBtn.click(); // same path as the Play again button, including the just-died tap guard
     }
@@ -724,7 +761,7 @@ async function boot() {
 
   start(false); // set up the flagship game in a "ready" state — press Start to play
   if (qp.get("play") === "1") beginPlay(); // dev: skip the Start overlay
-  if (qp.get("pt") === "1") showPostCard({ author: "yalloveme", permlink: "sample", title: "NOT EVERY CROWN BELONGS TO A KING", community: "Hive", excerpt: "A short story about power, patience and the people who quietly hold a community together when nobody is watching…", votes: 42, comments: 7, payout: 3.18, minutes: 4 }, 20); // dev: preview the post card
+  if (qp.get("pt") === "1") showPostCard({ author: "yalloveme", permlink: "sample", title: "NOT EVERY CROWN BELONGS TO A KING", community: "Hive", excerpt: "A short story about power, patience and the people who quietly hold a community together when nobody is watching…", votes: 42, comments: 7, payout: 3.18, minutes: 4 }, 20, false); // dev: preview the post card (not collected, not saved)
 }
 
 function start(autostart = false) {
@@ -801,12 +838,14 @@ function onState(s: EngineState) {
     overlayBtn.style.display = "none";
     renderRunReport(runReportEl, {
       score: s.score, level: s.level, levelName: s.tally ? levelArc(s.level).name : undefined, seconds: s.elapsed / 1000,
-      bestBefore, xp: prog.xpGained, tally: s.tally, posts: runPosts, personalFeed: postFeed.isPersonal, contestBlocker: postBlocker(),
+      bestBefore, xp: prog.xpGained, tally: s.tally, posts: runPosts, saved: savedPosts().length,
+      personalFeed: postFeed.isPersonal, contestBlocker: postBlocker(), holdMs: DEATH_TAP_GUARD_MS,
     }, {
       playAgain: () => overlayBtn.click(),
       close: closeRunReport,
       enterContest: () => postScoreBtn.click(),
       openedPost: postOpened,
+      openSaved,
       avatar: avatarUrl,
     });
   }

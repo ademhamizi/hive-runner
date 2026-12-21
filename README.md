@@ -71,8 +71,9 @@ scheduled GitHub Action that indexes scores. No gambling — every reward is ski
   whale coins, coins), **the real chain you carried** (block range linked to a block explorer, operations,
   witnesses), **the posts you found**, your level name, XP and personal best, and what to do next (play
   again with Enter, or enter the weekly contest). A full-screen sheet on phones.
-- **📚 Reading list**: every post you collect is saved (in this browser) to read after the run, marked
-  read once opened, removable one by one.
+- **📚 Saved posts**: every post you collect is saved (in this browser) to read after the run. A small
+  **📚 N saved** button (beside the mode switch, and in the run report) opens them; each is marked read
+  once opened and can be removed.
 
 ### 🏁 Social & competition
 - **In-world ghost racers** — translucent rival runners race **on the track beside you**, driven by

@@ -1,4 +1,4 @@
-// Reading list: every Hive post you collect in a run is kept here, so a post-coin grabbed
+// Saved posts (📚): every Hive post you collect in a run is kept here, so a post-coin grabbed
 // mid-jump is a post you can still read after the run. Stored in this browser only
 // (localStorage), newest first, capped so it never grows without limit.
 import type { HivePost } from "../hive/PostFeed.ts";
@@ -25,14 +25,19 @@ export function postUrl(p: { author: string; permlink: string }): string {
 export function getReadingList(): SavedPost[] {
   try {
     const list = JSON.parse(localStorage.getItem(KEY) ?? "[]");
-    return Array.isArray(list) ? list.filter((p) => p && typeof p.author === "string" && typeof p.title === "string") : [];
+    // localStorage is editable by anyone with the browser: keep only entries with every field the right type
+    return Array.isArray(list)
+      ? list.filter((p) => p && typeof p.author === "string" && typeof p.permlink === "string"
+          && typeof p.title === "string" && Number.isFinite(p.savedAt))
+      : [];
   } catch {
     return [];
   }
 }
 
 function save(list: SavedPost[]) {
-  localStorage.setItem(KEY, JSON.stringify(list.slice(0, MAX)));
+  // A full or blocked storage must never break a run: the post just isn't kept (as in daily.ts).
+  try { localStorage.setItem(KEY, JSON.stringify(list.slice(0, MAX))); } catch { /* ignore */ }
 }
 
 /** Add a collected post (or move it back to the top if it is already saved). */
@@ -51,5 +56,5 @@ export function removePost(key: string) {
 }
 
 export function clearReadingList() {
-  localStorage.removeItem(KEY);
+  try { localStorage.removeItem(KEY); } catch { /* ignore */ }
 }

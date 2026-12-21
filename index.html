@@ -105,11 +105,10 @@
         #quests     { grid-column: 2; grid-row: 6; }
         #wardrobe   { grid-column: 2; grid-row: 7; }
         #contest    { grid-column: 2; grid-row: 8; }
-        #reading    { grid-column: 2; grid-row: 9; }
         .hint       { grid-column: 1 / -1; grid-row: 10; text-align: center; }
         #panel      { grid-column: 2; grid-row: 11; }
         /* the sidebar fills its column rather than sitting at a centred content width */
-        .hive-bar, .ctrl-row, .mode-row, #quests, #wardrobe, #contest, #reading {
+        .hive-bar, .ctrl-row, .mode-row, #quests, #wardrobe, #contest {
           width: 100%; max-width: none; box-sizing: border-box; margin: 0; }
         /* the cards can breathe now that they are not competing with the stage for height */
         #wardrobe-grid { max-height: 320px; }
@@ -120,7 +119,7 @@
       @media (orientation: landscape) and (max-height: 520px) {
         body.playing { --stage-h: calc(100dvh - 58px); }
         body.playing h1, body.playing .sub, body.playing .hive-bar, body.playing .mode-row,
-        body.playing #quests, body.playing #wardrobe, body.playing #contest, body.playing #reading, body.playing .hint { display: none; }
+        body.playing #quests, body.playing #wardrobe, body.playing #contest, body.playing .hint { display: none; }
         body.playing #app { padding-top: 4px; gap: 4px; }
       }
       #playagain { position: absolute; left: 50%; top: 60%; transform: translate(-50%, -50%);
@@ -153,6 +152,8 @@
       #mode-free.active { background: #2a1440; color: #d9b6ff; border-color: #7a4aa0; }
       #mode-note { font-size: 11px; }
       #toast { position: fixed; left: 50%; transform: translateX(-50%); top: 16px; background: #10261c; color: #8dff9e; border: 1px solid #2a5; padding: 9px 16px; border-radius: 10px; font-size: 13px; z-index: 50; opacity: 0; pointer-events: none; transition: opacity .3s; }
+      /* toasts sit above the run report's phone sheet (z-index 60): unlocks fire exactly when it opens */
+      #toast { z-index: 70; }
       #toast.show { opacity: 1; }
       /* post-coin pickup: a card with the real post (who, what, how it's doing, what it gave you).
          Open it with a click, a tap or Enter; the bar along the bottom shows how long it stays,
@@ -229,24 +230,27 @@
       .rr-close { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; padding: 0; border-radius: 50%;
         background: transparent; color: #9a93ae; font-size: 16px; }
       .rr-close:hover { color: #fff; }
-      /* phones: the stage is too small to hold the report, so it becomes a full-screen sheet */
-      @media (max-width: 560px) {
+      /* phones: the stage is too small to hold the report, so it becomes a full-screen sheet. Held
+         sideways a phone is wide but short (about 850 x 400), and the stage is then too short instead. */
+      @media (max-width: 560px), (max-height: 560px) and (orientation: landscape) {
         #run-report { position: fixed; inset: 0; width: auto; transform: none; border: 0; border-radius: 0; z-index: 60; font-size: 14px; background: #120d1e; }
         #run-report.show { animation-name: rrInSheet; }
         .rr-scroll { padding: 22px 16px 10px; }
         .rr-foot { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
       }
       @keyframes rrInSheet { from { opacity: 0; transform: translateY(14px); } }
-      /* reading list — posts collected in runs, kept to read later */
-      #reading { width: min(460px, 94vw); background: #14141f; border: 1px solid #262633; border-radius: 10px; font-size: 12px; }
-      #reading-toggle { width: 100%; background: none; color: inherit; font: inherit; border: 0; border-radius: 10px; text-align: left; }
-      #reading .contest-head b { color: #d9b6ff; }
-      #reading-count { color: #b9a6d6; }
-      #reading-caret { color: #7a7a92; transition: transform .15s; }
-      #reading.open #reading-caret { transform: rotate(90deg); }
-      #reading-body { display: none; padding: 0 10px 10px; }
-      #reading.open #reading-body { display: block; }
-      #reading-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
+      /* 📚 saved posts: a small button opens them in a dialog; no panel stays on screen */
+      #saved-open { padding: 3px 9px; border-radius: 999px; font-size: 11px; background: #241d36; color: #d9b6ff; border: 1px solid #3a2d55; }
+      #saved-open[hidden] { display: none; }
+      #saved { width: min(460px, 92vw); max-height: min(560px, 86vh); padding: 0; border: 1px solid #3a2d55; border-radius: 12px;
+        background: #14141f; color: #e8e8f0; font-size: 12px; }
+      #saved[open] { display: flex; flex-direction: column; }
+      #saved::backdrop { background: rgba(6, 4, 12, .7); }
+      #saved-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px; }
+      #saved-head h2 { margin: 0; font-size: 14px; color: #d9b6ff; }
+      #saved-count { flex: 1; color: #b9a6d6; }
+      #saved-close { width: 30px; height: 30px; padding: 0; border-radius: 50%; background: transparent; color: #9a93ae; }
+      #saved-list { list-style: none; margin: 0; padding: 0 12px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; flex: 1; }
       .rl-item { display: flex; align-items: center; gap: 6px; }
       .rl-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 7px;
         background: #1b1b28; color: inherit; text-decoration: none; }
@@ -259,8 +263,11 @@
       .rl-x { flex: none; width: 26px; height: 26px; padding: 0; border-radius: 50%; background: transparent; color: #8f88a3; }
       .rl-x:hover { color: #ff8a99; }
       .rl-empty { padding: 6px 2px; color: #8a8aa0; }
-      #reading-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 7px; color: #8a8aa0; }
-      #reading-clear { padding: 2px 6px; font-size: 11px; background: transparent; color: #8a8aa0; text-decoration: underline; }
+      #saved-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 12px; color: #8a8aa0; }
+      #saved-clear { padding: 2px 6px; font-size: 11px; background: transparent; color: #8a8aa0; text-decoration: underline; }
+      #run-report:focus { outline: none; } /* it takes focus to hold it; the ring belongs on its controls */
+      .rr-pshead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+      .rr-saved { padding: 2px 9px; border-radius: 999px; font-size: 11px; background: #241d36; color: #d9b6ff; border: 1px solid #3a2d55; }
       /* weekly contest — collapsible so it never eats the game's viewport space */
       #contest { width: min(460px, 94vw); background: #14141f; border: 1px solid #262633; border-radius: 10px; font-size: 12px; }
       .contest-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; user-select: none; }
@@ -353,12 +360,13 @@
         <button id="mode-ranked" class="modebtn active" title="Fair run — trail perks off, score counts for the weekly contest">🏆 Ranked</button>
         <button id="mode-free" class="modebtn" title="Trail perks on — casual run, not eligible for the contest">✨ Free-play</button>
         <span id="mode-note" class="muted"></span>
+        <button type="button" id="saved-open" title="Posts you collected in runs, kept in this browser" hidden>📚 0 saved</button>
       </div>
       <div id="stage-host">
         <button id="playagain">↻ Play again</button>
         <!-- collected post: sits on the game's sky, under the HUD, so it never covers the page controls -->
         <!-- game over: the run report (rendered by src/report/runReport.ts) -->
-        <div id="run-report" role="region" aria-label="Run report"></div>
+        <div id="run-report" role="dialog" aria-modal="true" aria-label="Run report" tabindex="-1"></div>
         <div id="post-card" aria-live="polite" aria-atomic="true">
           <a id="pc-link" target="_blank" rel="noopener noreferrer"></a>
           <button id="pc-close" type="button" aria-label="Dismiss post (Esc)" title="Dismiss (Esc)">✕</button>
@@ -407,18 +415,6 @@
           <div id="contest-note"></div>
         </div>
       </div>
-      <div id="reading">
-        <button type="button" class="contest-head" id="reading-toggle" aria-expanded="false" aria-controls="reading-body">
-          <span>📚 <b>Reading list</b></span>
-          <span class="grow"></span>
-          <span id="reading-count"></span>
-          <span id="reading-caret">▸</span>
-        </button>
-        <div id="reading-body">
-          <ul id="reading-list"></ul>
-          <div id="reading-foot"><span>Posts you grab in a run land here (this browser only).</span><button type="button" id="reading-clear">Clear all</button></div>
-        </div>
-      </div>
       <p class="hint" id="hint"></p>
       <div id="panel">
         <h2>Hive energy (live)</h2>
@@ -454,6 +450,12 @@
       </div>
     </div>
     <div id="toast"></div>
+    <dialog id="saved" aria-labelledby="saved-title">
+      <div id="saved-head"><h2 id="saved-title">📚 Saved posts</h2><span id="saved-count"></span>
+        <button type="button" id="saved-close" aria-label="Close the saved posts" title="Close (Esc)">✕</button></div>
+      <ul id="saved-list"></ul>
+      <div id="saved-foot"><span>Every post you grab in a run, kept in this browser.</span><button type="button" id="saved-clear">Clear all</button></div>
+    </dialog>
     <div id="intro" class="intro-back" style="display:none">
       <div class="intro-card">
         <span class="intro-watermark" aria-hidden="true"><svg viewBox="0 0 220 190"><path d="M157.27,107.26a1,1,0,0,1,.82,1.42l-46.75,80.85a1,1,0,0,1-.82.47H81.94a.94.94,0,0,1-.81-1.42l46.75-80.85a.94.94,0,0,1,.81-.47ZM129.48,84.09a1,1,0,0,1-.82-.47L81.13,1.42A.94.94,0,0,1,81.94,0h28.58a1,1,0,0,1,.82.47l47.53,82.2a.94.94,0,0,1-.81,1.42Z"/><path d="M135.13,1.42A.94.94,0,0,1,136,0h28.62a.93.93,0,0,1,.81.47l54.49,94.06a.93.93,0,0,1,0,.94l-54.49,94.06a.93.93,0,0,1-.81.47H136a.94.94,0,0,1-.82-1.42L189.34,95Zm-23.26,93.1a1,1,0,0,1,0,1L57.13,189.53a1,1,0,0,1-1.65,0L.13,95.48a1,1,0,0,1,0-1L54.87.47a1,1,0,0,1,1.65,0Z"/></svg></span>

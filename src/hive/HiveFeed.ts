@@ -28,7 +28,11 @@ export class HiveFeed {
 
   private nodeIdx = 0;
   private lastFetched = 0;
-  private pending: BlockInfo | null = null;
+  // Every block fetched since the engine last looked, oldest first. A queue, not one slot: while a run
+  // is paused (or its tab is in the background) nobody drains it, and a single slot silently dropped
+  // every block but the newest, so the run report undercounted the chain it showed.
+  private queue: BlockInfo[] = [];
+  private static readonly QUEUE_MAX = 200; // about 10 minutes of blocks; past that the oldest go
   private timer: number | null = null;
   private busy = false;
 
@@ -42,11 +46,16 @@ export class HiveFeed {
     if (this.timer !== null) { clearInterval(this.timer); this.timer = null; }
   }
 
-  /** Returns a freshly-seen block once, then null until the next new block. */
+  /** Every block seen since the last call, oldest first; each is returned once. */
+  takeNewBlocks(): BlockInfo[] {
+    const q = this.queue;
+    this.queue = [];
+    return q;
+  }
+
+  /** The newest block seen since the last call, once, then null until the next new block. */
   pollNewBlock(): BlockInfo | null {
-    const p = this.pending;
-    this.pending = null;
-    return p;
+    return this.takeNewBlocks().at(-1) ?? null;
   }
 
   private async tick() {
@@ -63,7 +72,8 @@ export class HiveFeed {
         const info = this.parse(head, blk?.block);
         this.blockNum = head;
         this.lastFetched = head;
-        this.pending = info;
+        this.queue.push(info);
+        if (this.queue.length > HiveFeed.QUEUE_MAX) this.queue.splice(0, this.queue.length - HiveFeed.QUEUE_MAX);
         this.onBlock?.(info);
       }
     } catch {

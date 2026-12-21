@@ -98,7 +98,7 @@ export class PostFeed {
             author: String(p.author),
             permlink: String(p.permlink ?? ""),
             title: clean(String(p.title)),
-            community: p.community_title || p.category || undefined,
+            community: clean(String(p.community_title || p.category || "")) || undefined, // capped like the title
             excerpt: text.length > 150 ? text.slice(0, 148).replace(/\s+\S*$/, "") + "…" : text || undefined,
             minutes: words ? Math.max(1, Math.round(words / 200)) : undefined,
             votes: Number(p.stats?.total_votes ?? p.active_votes?.length ?? 0),

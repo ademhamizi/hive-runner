@@ -1,7 +1,7 @@
 // Run report: the game-over screen that answers "what did I just do, and what did I get?"
 //   1. the score, split by where it came from (time, block coins, posts, whale coins, coins)
 //   2. the real Hive chain you carried: block numbers, operations, witnesses
-//   3. the posts you found, ready to read (they are also kept in the Reading list)
+//   3. the posts you found, ready to read (they are also kept in the 📚 saved list)
 //   4. what to do next: play again, or enter the score in the weekly contest
 // Pure DOM, no framework; every bit of Hive data is set as text, never as HTML.
 import type { RunTally } from "../runtime/engineState.ts";
@@ -16,9 +16,11 @@ export interface ReportData {
   bestBefore: number;   // personal best before this run (0 = first run)
   xp: number;           // XP this run earned
   tally?: RunTally;     // runner only
-  posts: HivePost[];    // collected this run, in order
+  posts: HivePost[];    // collected this run, in order, each post once
+  saved: number;        // posts in the 📚 saved list (this browser)
   personalFeed: boolean;
   contestBlocker: string; // "" = this score can be entered in the weekly contest
+  holdMs: number;       // Play again stays disabled this long: players are still mashing jump as they die
 }
 
 export interface ReportActions {
@@ -26,6 +28,7 @@ export interface ReportActions {
   close(): void;
   enterContest(): void;
   openedPost(p: HivePost): void;
+  openSaved(): void;
   avatar(account: string): string;
 }
 
@@ -47,12 +50,15 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: strin
 const fmt = (n: number) => Math.round(n).toLocaleString();
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-/** Split the final score by source. Pickups are rounded and distance takes the rest,
- *  so the parts always add up to exactly the score on screen. */
-function breakdown(score: number, t: RunTally) {
+/** Split the final score by source. Pickups are rounded and distance takes the rest, so the parts
+ *  always add up to exactly the score on screen. If the rounded pickups alone pass the score (a death
+ *  with almost no distance), the largest part gives back the difference instead. */
+export function breakdown(score: number, t: RunTally) {
   const parts = SOURCES.map((s) => ({ ...s, pts: s.key === "time" ? 0 : Math.round(t.points[s.key]) }));
   const pickups = parts.reduce((a, p) => a + p.pts, 0);
   parts[0].pts = Math.max(0, score - pickups);
+  const over = pickups - score;
+  if (over > 0) parts.reduce((big, p) => (p.pts > big.pts ? p : big)).pts -= over;
   return parts.filter((p) => p.pts > 0);
 }
 
@@ -73,8 +79,8 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
   scroll.append(head);
 
   // 2 — where the points came from
-  if (d.tally) {
-    const parts = breakdown(d.score, d.tally);
+  const parts = d.tally ? breakdown(d.score, d.tally) : [];
+  if (parts.length) {
     const sec = h("section", "rr-sec");
     sec.append(h("h3", "", "Where your points came from"));
     const bar = h("div", "rr-bar");
@@ -93,28 +99,41 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
     }
     sec.append(bar, legend);
     scroll.append(sec);
-
-    // 3 — the chain you carried
-    const t = d.tally;
-    if (t.blocks > 0) {
-      const chain = h("section", "rr-sec");
-      chain.append(h("h3", "", "The chain you carried"));
-      const p = h("p", "rr-chain");
-      p.append(`You ran alongside `, h("b", "", `${t.blocks} real Hive block${t.blocks === 1 ? "" : "s"}`), ` (`);
-      const a = h("a", "", `#${t.firstBlock.toLocaleString()}`);
-      a.href = `https://hiveblocks.com/b/${t.firstBlock}`;
-      a.target = "_blank"; a.rel = "noopener noreferrer";
-      a.title = "Look this block up on a Hive block explorer";
-      p.append(a, t.lastBlock !== t.firstBlock ? ` → #${t.lastBlock.toLocaleString()}` : "", `), carrying `,
-        h("b", "", `${fmt(t.ops)} operations`), ` from `, h("b", "", `${t.witnesses} witness${t.witnesses === 1 ? "" : "es"}`), `.`);
-      chain.append(p);
-      scroll.append(chain);
-    }
   }
 
-  // 4 — posts found this run
+  // 3 — the chain you carried
+  if (d.tally && d.tally.blocks > 0) {
+    const t = d.tally;
+    const chain = h("section", "rr-sec");
+    chain.append(h("h3", "", "The chain you carried"));
+    const p = h("p", "rr-chain");
+    // Block numbers are consecutive, so the span is an exact count of the blocks sealed during the run.
+    // Ops and witnesses come from the blocks the game read; when it missed some, the text says so.
+    const span = t.lastBlock - t.firstBlock + 1;
+    p.append(`You ran alongside `, h("b", "", `${span.toLocaleString()} real Hive block${span === 1 ? "" : "s"}`), ` (`);
+    const a = h("a", "", `#${t.firstBlock.toLocaleString()}`);
+    a.href = `https://hiveblocks.com/b/${t.firstBlock}`;
+    a.target = "_blank"; a.rel = "noopener noreferrer";
+    a.title = "Look this block up on a Hive block explorer";
+    p.append(a, t.lastBlock !== t.firstBlock ? ` → #${t.lastBlock.toLocaleString()}` : "",
+      t.blocks >= span ? `), carrying ` : `). The ${t.blocks.toLocaleString()} the game read carried `,
+      h("b", "", `${fmt(t.ops)} operations`), ` from `, h("b", "", `${t.witnesses} witness${t.witnesses === 1 ? "" : "es"}`), `.`);
+    chain.append(p);
+    scroll.append(chain);
+  }
+
+  // 4 — posts found this run (each once), and the way into everything saved so far
   const ps = h("section", "rr-sec");
-  ps.append(h("h3", "", d.posts.length ? `📝 ${d.posts.length} post${d.posts.length === 1 ? "" : "s"} found · saved to your 📚 Reading list` : "📝 Posts found"));
+  const psHead = h("div", "rr-pshead");
+  psHead.append(h("h3", "", d.posts.length ? `📝 ${d.posts.length} post${d.posts.length === 1 ? "" : "s"} found` : "📝 Posts found"));
+  if (d.saved > 0) {
+    const open = h("button", "rr-saved", `📚 ${d.saved} saved`);
+    open.type = "button";
+    open.title = "Every post you have collected, kept in this browser";
+    open.addEventListener("click", () => act.openSaved());
+    psHead.append(open);
+  }
+  ps.append(psHead);
   if (d.posts.length) {
     const ul = h("ul", "rr-posts");
     for (const post of d.posts) {
@@ -124,7 +143,9 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
       a.target = "_blank"; a.rel = "noopener noreferrer";
       const img = h("img"); img.src = act.avatar(post.author); img.alt = ""; img.loading = "lazy";
       const txt = h("span", "rr-ptxt");
-      txt.append(h("span", "rr-ptitle", post.title), h("span", "rr-pby", `@${post.author}${post.community ? " · " + post.community : ""}`));
+      const title = h("span", "rr-ptitle", post.title);
+      title.dir = "auto"; // Hive has right-to-left titles: let each one set its own direction
+      txt.append(title, h("span", "rr-pby", `@${post.author}${post.community ? " · " + post.community : ""}`));
       a.append(img, txt, h("span", "rr-go", "Read ↗"));
       a.addEventListener("click", () => act.openedPost(post));
       li.append(a);
@@ -142,6 +163,10 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
   again.type = "button";
   again.title = "Play again (Enter)";
   again.addEventListener("click", () => act.playAgain());
+  if (d.holdMs > 0) { // shown disabled while it would ignore a click, not live-looking and inert
+    again.disabled = true;
+    setTimeout(() => { again.disabled = false; }, d.holdMs);
+  }
   foot.append(again);
   if (!d.contestBlocker) {
     const enter = h("button", "rr-contest", "🏆 Enter weekly contest");
@@ -161,6 +186,7 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
   root.replaceChildren(scroll, foot, close);
   root.classList.add("show");
   scroll.scrollTop = 0;
+  root.focus({ preventScroll: true }); // keyboard focus moves into the report (it holds focus until closed)
 }
 
 export function hideRunReport(root: HTMLElement) {
