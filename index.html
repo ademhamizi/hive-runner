@@ -155,6 +155,8 @@
       /* toasts sit above the run report's phone sheet (z-index 60): unlocks fire exactly when it opens */
       #toast { z-index: 70; }
       #toast.show { opacity: 1; }
+      /* the report's sheet starts with the score, right where toasts go: put them above its buttons instead */
+      body.report-sheet #toast { top: auto; bottom: calc(var(--rr-foot, 64px) + 10px); }
       /* post-coin pickup: a card with the real post (who, what, how it's doing, what it gave you).
          Open it with a click, a tap or Enter; the bar along the bottom shows how long it stays,
          and stops while you point at it or focus it. Purple matches the post-coins. */
@@ -230,14 +232,16 @@
       .rr-close { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; padding: 0; border-radius: 50%;
         background: transparent; color: #9a93ae; font-size: 16px; }
       .rr-close:hover { color: #fff; }
-      /* phones: the stage is too small to hold the report, so it becomes a full-screen sheet. Held
-         sideways a phone is wide but short (about 850 x 400), and the stage is then too short instead. */
-      @media (max-width: 560px), (max-height: 560px) and (orientation: landscape) {
-        #run-report { position: fixed; inset: 0; width: auto; transform: none; border: 0; border-radius: 0; z-index: 60; font-size: 14px; background: #120d1e; }
-        #run-report.show { animation-name: rrInSheet; }
-        .rr-scroll { padding: 22px 16px 10px; }
-        .rr-foot { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
-      }
+      /* when the report doesn't fit over the stage it takes the whole window: every phone, and any short
+         window. fitRunReport() measures it, so there is no list of screen sizes here to keep up. */
+      #run-report.sheet { position: fixed; inset: 0; width: auto; transform: none; border: 0; border-radius: 0; z-index: 60; font-size: 14px; background: #120d1e; }
+      #run-report.sheet.show { animation-name: rrInSheet; }
+      body.report-sheet { overflow: hidden; } /* only the report scrolls, not the page behind it */
+      .sheet .rr-scroll { padding: 22px max(16px, calc(50% - 300px)) 10px; } /* a readable column on wide windows */
+      .sheet .rr-foot { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+      .sheet .rr-close { right: max(8px, calc(50% - 320px)); }
+      /* the page behind the report can't be used while it is up, and looks it */
+      #app > [inert] { opacity: .45; }
       @keyframes rrInSheet { from { opacity: 0; transform: translateY(14px); } }
       /* 📚 saved posts: a small button opens them in a dialog; no panel stays on screen */
       #saved-open { padding: 3px 9px; border-radius: 999px; font-size: 11px; background: #241d36; color: #d9b6ff; border: 1px solid #3a2d55; }
@@ -266,8 +270,17 @@
       #saved-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 12px; color: #8a8aa0; }
       #saved-clear { padding: 2px 6px; font-size: 11px; background: transparent; color: #8a8aa0; text-decoration: underline; }
       #run-report:focus { outline: none; } /* it takes focus to hold it; the ring belongs on its controls */
-      .rr-pshead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-      .rr-saved { padding: 2px 9px; border-radius: 999px; font-size: 11px; background: #241d36; color: #d9b6ff; border: 1px solid #3a2d55; }
+      #saved-note.warn { color: #ffb27a; }
+      .rr-pshead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+      .rr-pshead h3 { margin: 0; }
+      .rr-saved { padding: 2px 11px; border-radius: 999px; font-size: 11px; background: #241d36; color: #d9b6ff; border: 1px solid #3a2d55; }
+      .rr-saved[hidden] { display: none; }
+      /* big enough to hit: 32px with a mouse, 44px with a finger */
+      #saved-open, .rr-saved, #saved-clear { min-height: 32px; white-space: nowrap; }
+      @media (pointer: coarse) {
+        #saved-open, .rr-saved, #saved-clear { min-height: 44px; padding-inline: 14px; }
+        #saved-close, .rl-x, .rr-close { width: 44px; height: 44px; }
+      }
       /* weekly contest — collapsible so it never eats the game's viewport space */
       #contest { width: min(460px, 94vw); background: #14141f; border: 1px solid #262633; border-radius: 10px; font-size: 12px; }
       .contest-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; user-select: none; }
@@ -454,7 +467,7 @@
       <div id="saved-head"><h2 id="saved-title">📚 Saved posts</h2><span id="saved-count"></span>
         <button type="button" id="saved-close" aria-label="Close the saved posts" title="Close (Esc)">✕</button></div>
       <ul id="saved-list"></ul>
-      <div id="saved-foot"><span>Every post you grab in a run, kept in this browser.</span><button type="button" id="saved-clear">Clear all</button></div>
+      <div id="saved-foot"><span id="saved-note" role="status">Every post you grab in a run, kept in this browser.</span><button type="button" id="saved-clear">Clear all</button></div>
     </dialog>
     <div id="intro" class="intro-back" style="display:none">
       <div class="intro-card">

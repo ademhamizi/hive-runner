@@ -143,9 +143,11 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
       a.target = "_blank"; a.rel = "noopener noreferrer";
       const img = h("img"); img.src = act.avatar(post.author); img.alt = ""; img.loading = "lazy";
       const txt = h("span", "rr-ptxt");
+      const by = h("span", "rr-pby", `@${post.author}`);
+      if (post.community) by.append(" · ", h("bdi", "", post.community)); // isolated: a right-to-left name can't reorder the line
       const title = h("span", "rr-ptitle", post.title);
       title.dir = "auto"; // Hive has right-to-left titles: let each one set its own direction
-      txt.append(title, h("span", "rr-pby", `@${post.author}${post.community ? " · " + post.community : ""}`));
+      txt.append(title, by);
       a.append(img, txt, h("span", "rr-go", "Read ↗"));
       a.addEventListener("click", () => act.openedPost(post));
       li.append(a);
@@ -186,9 +188,26 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
   root.replaceChildren(scroll, foot, close);
   root.classList.add("show");
   scroll.scrollTop = 0;
+  fitRunReport(root);
   root.focus({ preventScroll: true }); // keyboard focus moves into the report (it holds focus until closed)
 }
 
+/** Where the report sits: over the stage when all of it fits there, else on the whole window ("sheet").
+ *  Measured, not guessed from screen sizes, so no window shape can leave it squeezed into a short stage.
+ *  Call it again when the window changes size. */
+export function fitRunReport(root: HTMLElement) {
+  const scroll = root.querySelector<HTMLElement>(".rr-scroll");
+  if (!scroll) return;
+  root.classList.remove("sheet");
+  document.body.classList.remove("report-sheet"); // measure the page as it normally is, scrollbars included
+  const sheet = matchMedia("(max-width: 560px)").matches || scroll.scrollHeight > scroll.clientHeight;
+  root.classList.toggle("sheet", sheet);
+  // toasts move above the sheet's buttons, so they never cover the score
+  document.body.classList.toggle("report-sheet", sheet);
+  document.body.style.setProperty("--rr-foot", `${root.querySelector<HTMLElement>(".rr-foot")?.offsetHeight ?? 0}px`);
+}
+
 export function hideRunReport(root: HTMLElement) {
-  root.classList.remove("show");
+  root.classList.remove("show", "sheet");
+  document.body.classList.remove("report-sheet");
 }

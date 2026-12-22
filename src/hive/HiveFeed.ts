@@ -63,7 +63,7 @@ export class HiveFeed {
     this.busy = true;
     try {
       const gp = await this.rpc("condenser_api.get_dynamic_global_properties", []);
-      const head: number = gp?.head_block_number ?? 0;
+      const head = Number(gp?.head_block_number) || 0; // a node may answer with a string, or nothing
       if (!head) return;
       this.ok = true;
       if (!this.blockNum) this.blockNum = head;

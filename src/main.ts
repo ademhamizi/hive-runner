@@ -17,7 +17,7 @@ import { resolveCosmetics, applyRun, getLevelInfo, ownedIds, getEquipped, equip,
 import { byType, byId, unlockLabel, perkLabel, TYPES, type CosmeticType } from "./cosmetics/catalog.ts";
 import { sound } from "./audio/sound.ts";
 import { savePost, getReadingList, markRead, removePost, clearReadingList, postKey, postUrl } from "./report/readingList.ts";
-import { renderRunReport, hideRunReport } from "./report/runReport.ts";
+import { renderRunReport, fitRunReport, hideRunReport } from "./report/runReport.ts";
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -315,13 +315,14 @@ const hidePostCard = () => postCard.classList.remove("show");
 // `collected` is false only for the ?pt=1 dev preview: a post nobody grabbed is neither counted nor saved.
 function showPostCard(post: HivePost, points = 0, collected = true) {
   const author = isAccountName(post.author) ? post.author : "";
+  let saved = false;
   cardPost = author ? post : null; // never leave the previous post behind for this card's click
   if (collected) {
     postCoinsThisRun++; // a post-coin was just collected (drives a daily quest)
     if (author) {
       // kept to read after the run; the feed repeats posts, so the report lists each one once
       if (!runPosts.some((p) => postKey(p) === postKey(post))) runPosts.push(post);
-      savePost(post);
+      saved = savePost(post);
       renderSavedCount();
     }
   }
@@ -333,7 +334,10 @@ function showPostCard(post: HivePost, points = 0, collected = true) {
   img.addEventListener("error", () => { img.src = avatarUrl(author); }, { once: true });
   img.src = post.image ? `https://images.hive.blog/120x120/${post.image}` : avatarUrl(author);
   const source = postFeed.isPersonal ? "Your feed" : "Fresh on Hive";
-  const who = el("span", "pc-who", `📝 ${source} · @${author}` + (post.community ? ` · ${post.community}` : ""));
+  const who = el("span", "pc-who", `📝 ${source} · @${author}`);
+  if (post.community) who.append(" · ", el("bdi", "", post.community)); // isolated: see the title below
+  const title = el("span", "pc-title", post.title);
+  title.dir = "auto"; // right-to-left titles set their own direction
   const stats = [
     post.votes ? `👍 ${post.votes}` : "",
     post.comments ? `💬 ${post.comments}` : "",
@@ -341,13 +345,14 @@ function showPostCard(post: HivePost, points = 0, collected = true) {
     post.minutes ? `⏱ ${post.minutes} min read` : "",
   ].filter(Boolean).join("  ·  ") || "Just posted: be one of the first readers";
   const gain = el("span", "pc-gain", points ? `+${points} pts ` : "");
-  gain.append(el("small", "", collected ? `· #${postCoinsThisRun} this run · saved to 📚` : "· preview, not saved"));
+  gain.append(el("small", "", collected ? `· #${postCoinsThisRun} this run${saved ? " · saved to 📚" : ""}` : "· preview, not saved"));
   const cta = el("span", "pc-cta");
   cta.append(el("span", "pc-key", "Read · Enter ↵"), el("span", "pc-touch", "Tap to read"));
   const foot = el("span", "pc-foot");
   foot.append(gain, cta);
   const body = post.excerpt ? [el("span", "pc-excerpt", post.excerpt)] : [];
-  pcLink.replaceChildren(img, who, el("span", "pc-title", post.title), ...body, el("span", "pc-stats", stats), foot);
+  for (const b of body) b.dir = "auto";
+  pcLink.replaceChildren(img, who, title, ...body, el("span", "pc-stats", stats), foot);
   pcLink.title = "Opens on PeakD in a new tab; the run pauses while you read";
   // restart the countdown bar; when it runs out, the card hides
   postCard.style.setProperty("--pc-ms", `${POST_CARD_MS}ms`);
@@ -355,9 +360,10 @@ function showPostCard(post: HivePost, points = 0, collected = true) {
   void postCard.offsetWidth;
   postCard.classList.add("show");
 }
-// Opening a post steals focus: pause a running game so the player doesn't lose a life reading.
+// Reading takes the player's eyes off the run: pause it, so they don't lose a life.
+const pauseToRead = () => { if (started && !paused && !lastGameOver) togglePause(); };
 function onPostOpened() {
-  if (started && !paused && !lastGameOver) togglePause();
+  pauseToRead();
   pcLink.querySelector(".pc-cta")?.replaceChildren("Opened ✓");
   if (cardPost) postOpened(cardPost);
 }
@@ -370,24 +376,45 @@ function postOpened(p: HivePost) {
 // --- 📚 Saved posts: every post collected in a run, kept to read later ---------------------
 // No resident panel: a small "📚 N saved" button (here, and in the run report) opens the list in a
 // dialog. The list is only built when it is opened, so a pickup mid-run costs one count update.
+const runReportEl = $("run-report");
 const savedOpenBtn = $("saved-open") as HTMLButtonElement;
 const savedDialog = $("saved") as HTMLDialogElement;
 const savedListEl = $("saved-list");
 const savedClear = $("saved-clear") as HTMLButtonElement;
+const savedNote = $("saved-note");
+const SAVED_NOTE = savedNote.textContent ?? "";
 const savedPosts = () => getReadingList().filter((p) => isAccountName(p.author));
 function renderSavedCount() {
   const n = savedPosts().length;
-  savedOpenBtn.hidden = n === 0;
-  savedOpenBtn.textContent = `📚 ${n} saved`;
+  // both ways in: the page's button and, while it is up, the run report's
+  for (const b of [savedOpenBtn, runReportEl.querySelector<HTMLButtonElement>(".rr-saved")]) {
+    if (b) { b.hidden = n === 0; b.textContent = `📚 ${n} saved`; }
+  }
+}
+// A change that couldn't be stored leaves the row on screen, so say why.
+function noteStored(ok: boolean) {
+  savedNote.textContent = ok ? SAVED_NOTE : "This browser's storage is full or blocked, so the list can't be changed.";
+  savedNote.classList.toggle("warn", !ok);
 }
 function openSaved() {
+  pauseToRead(); // like the post card: it stays paused until the player presses Resume
+  noteStored(true);
   renderSavedList();
   if (!savedDialog.open) savedDialog.showModal(); // modal: focus moves in, Esc closes, the page is inert
 }
 savedOpenBtn.addEventListener("click", openSaved);
 $("saved-close").addEventListener("click", () => savedDialog.close());
+// A tap outside the box closes it too: a phone has no Esc key. The press must start outside as well, so
+// dragging out of the list (selecting a title) doesn't close it.
+const outsideSaved = (e: MouseEvent) => {
+  const r = savedDialog.getBoundingClientRect();
+  return e.target === savedDialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+};
+let pressedOutsideSaved = false;
+savedDialog.addEventListener("pointerdown", (e) => { pressedOutsideSaved = outsideSaved(e); });
+savedDialog.addEventListener("click", (e) => { if (pressedOutsideSaved && outsideSaved(e)) savedDialog.close(); });
 savedDialog.addEventListener("close", () => { renderSavedCount(); if (runReportEl.classList.contains("show")) runReportEl.focus(); });
-savedClear.addEventListener("click", () => { clearReadingList(); renderSavedList(); });
+savedClear.addEventListener("click", () => { noteStored(clearReadingList()); renderSavedList(); });
 function ago(ts: number): string {
   const m = Math.round((Date.now() - ts) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
@@ -410,13 +437,15 @@ function renderSavedList() {
     const txt = el("span", "rl-txt");
     const title = el("span", "rl-title", p.title);
     title.dir = "auto"; // right-to-left titles set their own direction
-    txt.append(title,
-      el("span", "rl-by", `@${p.author}${p.community ? " · " + p.community : ""} · ${ago(p.savedAt)}${p.read ? " · ✓ read" : ""}`));
+    const by = el("span", "rl-by", `@${p.author}`);
+    if (p.community) by.append(" · ", el("bdi", "", p.community)); // isolated, so it can't reorder the rest
+    by.append(` · ${ago(p.savedAt)}${p.read ? " · ✓ read" : ""}`);
+    txt.append(title, by);
     a.append(img, txt);
     a.addEventListener("click", () => postOpened(p));
     const x = el("button", "rl-x", "✕");
     x.type = "button"; x.title = "Remove"; x.setAttribute("aria-label", `Remove "${p.title}"`);
-    x.addEventListener("click", () => { removePost(postKey(p)); renderSavedList(); });
+    x.addEventListener("click", () => { noteStored(removePost(postKey(p))); renderSavedList(); });
     li.append(a, x);
     return li;
   }));
@@ -424,10 +453,22 @@ function renderSavedList() {
 renderSavedCount();
 
 // --- Run report: shown over the stage when a run ends -------------------------------------
-const runReportEl = $("run-report");
+// The report is modal, so everything behind it is inert while it is up: a stray click on Ranked/Free-play
+// or the wardrobe would restart the scene and throw the run's summary away. The page dims to show it.
+function setBehindReport(inert: boolean) {
+  const stage = $("stage-host");
+  for (const n of [...$("app").children, ...stage.children]) {
+    if (n !== stage && n !== runReportEl) (n as HTMLElement).inert = inert;
+  }
+}
+function hideReport() {
+  hideRunReport(runReportEl);
+  setBehindReport(false);
+}
+addEventListener("resize", () => { if (runReportEl.classList.contains("show")) fitRunReport(runReportEl); });
 // Closing the report leaves the finished scene with the usual "Play again" button.
 function closeRunReport() {
-  hideRunReport(runReportEl);
+  hideReport();
   if (lastGameOver) { setOverlay("playagain"); overlayBtn.focus(); }
 }
 // While the report is up it holds keyboard focus: Tab cycles inside it, so nothing it covers
@@ -501,10 +542,11 @@ function beginPlay() {
   const { streak, increased } = markPlayed(); // count today's play toward the streak
   if (increased) { showToast(`🔥 ${streak}-day streak!`); renderQuests(); }
 }
-function resumePlay() { paused = false; setOverlay("none"); updatePauseBtn(); sound.resumeMusic(); }
+function resumePlay() { setPaused(false); setOverlay("none"); updatePauseBtn(); sound.resumeMusic(); }
+function setPaused(v: boolean) { paused = v; if (engine) engine.paused = v; }
 function togglePause() {
   if (!started || lastGameOver) return;
-  paused = !paused;
+  setPaused(!paused);
   setOverlay(paused ? "resume" : "none");
   updatePauseBtn();
   if (paused) sound.pauseMusic(); else sound.resumeMusic();
@@ -776,7 +818,7 @@ function start(autostart = false) {
   if (autostart) sound.startMusic(); else sound.stopMusic();
   postCoinsThisRun = 0;
   runPosts = [];
-  hideRunReport(runReportEl);
+  hideReport();
   if (autostart) markRunStart(); else runStart = null;
   updatePostBtn();
 
@@ -836,6 +878,7 @@ function onState(s: EngineState) {
     // the run report replaces the bare "Play again" button; this run's posts are listed in it
     hidePostCard();
     overlayBtn.style.display = "none";
+    setBehindReport(true);
     renderRunReport(runReportEl, {
       score: s.score, level: s.level, levelName: s.tally ? levelArc(s.level).name : undefined, seconds: s.elapsed / 1000,
       bestBefore, xp: prog.xpGained, tally: s.tally, posts: runPosts, saved: savedPosts().length,

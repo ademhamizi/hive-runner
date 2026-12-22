@@ -25,36 +25,43 @@ export function postUrl(p: { author: string; permlink: string }): string {
 export function getReadingList(): SavedPost[] {
   try {
     const list = JSON.parse(localStorage.getItem(KEY) ?? "[]");
-    // localStorage is editable by anyone with the browser: keep only entries with every field the right type
-    return Array.isArray(list)
-      ? list.filter((p) => p && typeof p.author === "string" && typeof p.permlink === "string"
-          && typeof p.title === "string" && Number.isFinite(p.savedAt))
-      : [];
+    if (!Array.isArray(list)) return [];
+    // localStorage is editable by anyone with the browser: an entry needs its required fields in the right
+    // type, and an optional field of the wrong type is dropped.
+    return list
+      .filter((p) => p && typeof p.author === "string" && typeof p.permlink === "string"
+        && typeof p.title === "string" && Number.isFinite(p.savedAt))
+      .map((p) => ({
+        author: p.author, permlink: p.permlink, title: p.title, savedAt: p.savedAt,
+        community: typeof p.community === "string" ? p.community : undefined,
+        read: p.read === true,
+      }));
   } catch {
     return [];
   }
 }
 
-function save(list: SavedPost[]) {
+// Every change returns whether it was really stored, so the page never claims a save that didn't happen.
+function save(list: SavedPost[]): boolean {
   // A full or blocked storage must never break a run: the post just isn't kept (as in daily.ts).
-  try { localStorage.setItem(KEY, JSON.stringify(list.slice(0, MAX))); } catch { /* ignore */ }
+  try { localStorage.setItem(KEY, JSON.stringify(list.slice(0, MAX))); return true; } catch { return false; }
 }
 
 /** Add a collected post (or move it back to the top if it is already saved). */
-export function savePost(p: HivePost) {
+export function savePost(p: HivePost): boolean {
   const list = getReadingList().filter((s) => postKey(s) !== postKey(p));
   list.unshift({ author: p.author, permlink: p.permlink, title: p.title, community: p.community, savedAt: Date.now() });
-  save(list);
+  return save(list);
 }
 
-export function markRead(key: string) {
-  save(getReadingList().map((s) => (postKey(s) === key ? { ...s, read: true } : s)));
+export function markRead(key: string): boolean {
+  return save(getReadingList().map((s) => (postKey(s) === key ? { ...s, read: true } : s)));
 }
 
-export function removePost(key: string) {
-  save(getReadingList().filter((s) => postKey(s) !== key));
+export function removePost(key: string): boolean {
+  return save(getReadingList().filter((s) => postKey(s) !== key));
 }
 
-export function clearReadingList() {
-  try { localStorage.removeItem(KEY); } catch { /* ignore */ }
+export function clearReadingList(): boolean {
+  try { localStorage.removeItem(KEY); return true; } catch { return false; }
 }

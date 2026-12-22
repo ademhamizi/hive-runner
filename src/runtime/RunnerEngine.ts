@@ -130,6 +130,7 @@ export class RunnerEngine {
   private blockOps = 24;
   private tally = emptyTally();                // the run report's numbers (shared with state.tally)
   private witnessesSeen = new Set<string>();
+  paused = false;                              // on hold: a jump pressed now must not fire on resume
   private startHead: number | null = null;     // the chain head when this run began: only later blocks count
 
   private state: EngineState;
@@ -166,6 +167,7 @@ export class RunnerEngine {
   private keys = new Set<string>();
   private boundKeyDown = (e: KeyboardEvent) => {
     if (isTypingTarget(e.target)) return; // don't swallow "w"/Space while the player types a username
+    if (modalOpen()) return; // the saved list or the run report is up: its keys are not jumps
     this.keys.add(e.key);
     if (isJumpKey(e.key)) { e.preventDefault(); this.jump(); }
   };
@@ -313,7 +315,7 @@ export class RunnerEngine {
   // --- jump / physics --------------------------------------------------------
 
   private jump() {
-    if (this.state.over) return;
+    if (this.state.over || this.paused) return;
     if (this.grounded) { this.vy = -this.jumpV; this.grounded = false; sound.jump(); }
   }
 
@@ -332,26 +334,30 @@ export class RunnerEngine {
     if (!this.hiveFeed) return;
     this.blockText.text = this.hiveFeed.blockNum ? `⛓ Hive #${this.hiveFeed.blockNum}` : "⛓ connecting…";
     // The head when the run began. A block fetched before that (still queued from the ready scene) was
-    // not sealed while you ran, so it never enters the report.
-    this.startHead ??= this.hiveFeed.blockNum;
+    // not sealed while you ran, so it never enters the report. Until the feed's first answer there is no
+    // head yet (0), so it is taken from that first answer instead.
+    if (this.startHead === null && this.hiveFeed.blockNum) this.startHead = this.hiveFeed.blockNum;
+    const start = this.startHead ?? Infinity;
     const blocks = this.hiveFeed.takeNewBlocks();
     if (this.phase !== "play") return;
     // Every queued block counts toward the report, including those sealed while the run was paused;
     // only the newest drops a coin and sets the hazards, exactly as when the feed held one block.
-    for (const b of blocks) if (b.num > this.startHead) this.tallyBlock(b);
+    for (const b of blocks) if (b.num > start) this.tallyBlock(b, start);
     const nb = blocks.at(-1);
     if (nb) this.onNewBlock(nb);
   }
 
-  // Each real Hive block => a pulse + a floating "block coin"; a big real transfer => a golden whale coin.
   // The report's "chain you carried": each real block sealed during the run that the game read.
-  private tallyBlock(info: BlockInfo) {
+  private tallyBlock(info: BlockInfo, startHead: number) {
     const t = this.tally;
     t.blocks += 1; t.ops += info.opCount; t.lastBlock = info.num;
-    if (!t.firstBlock) t.firstBlock = info.num;
+    // The run's first block is the one after the head it began at, even if the game never read it: a long
+    // pause can push it out of the feed's queue. Then blocks < span, and the report says how many were read.
+    if (!t.firstBlock) t.firstBlock = startHead + 1;
     if (info.witness) { this.witnessesSeen.add(info.witness); t.witnesses = this.witnessesSeen.size; }
   }
 
+  // Each real Hive block => a pulse + a floating "block coin"; a big real transfer => a golden whale coin.
   private onNewBlock(info: BlockInfo) {
     this.pulse();
     sound.blockArrived(info.opCount); // the chain's heartbeat: a soft tick pitched by this block's size
@@ -1064,6 +1070,10 @@ export class RunnerEngine {
 function isTypingTarget(t: EventTarget | null): boolean {
   const n = t as HTMLElement | null;
   return !!n && (n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.tagName === "SELECT" || n.isContentEditable);
+}
+/** Is a modal over the game? Jumping blind behind it is bad, and swallowing Space would break its buttons. */
+function modalOpen(): boolean {
+  return document.querySelector('dialog[open], [role="dialog"].show') !== null;
 }
 function isJumpKey(k: string) { return k === " " || k === "ArrowUp" || k === "w" || k === "W"; }
 

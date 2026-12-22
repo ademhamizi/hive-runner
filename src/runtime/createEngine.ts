@@ -13,6 +13,7 @@ import type { CosmeticRender } from "../cosmetics/progression.ts";
 export interface ArchetypeEngine {
   mount(): void;
   update(deltaMS: number): void;
+  paused?: boolean; // set while the page has the run on hold, so a key or tap can't act on it
   destroy(): void;
 }
 
