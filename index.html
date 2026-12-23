@@ -41,8 +41,11 @@
       .brandline { display: flex; align-items: center; justify-content: center; gap: 8px; }
       .brandmark svg { width: 19px; height: 17px; display: block; fill: #e31337; filter: drop-shadow(0 0 6px #e3133777); }
       /* story intro overlay — branded */
-      .intro-back { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 12px;
+      .intro-back { position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; border: 0;
+        box-sizing: border-box; align-items: center; justify-content: center; padding: 12px;
         background: radial-gradient(ellipse at 50% 28%, rgba(60,12,26,0.82), rgba(6,7,15,0.97)); }
+      .intro-back[open] { display: flex; }
+      .intro-card:focus { outline: none; }
       .intro-card { position: relative; overflow-x: hidden; overflow-y: auto; max-height: calc(100dvh - 24px); box-sizing: border-box;
         max-width: 472px; text-align: center; padding: 30px 30px 26px;
         border: 1px solid #4a2a3c; border-radius: 18px;
@@ -366,12 +369,12 @@
       </div>
     </div>
     <div id="toast"></div>
-    <div id="intro" class="intro-back" style="display:none">
-      <div class="intro-card">
+    <dialog id="intro" class="intro-back" aria-labelledby="intro-title">
+      <div class="intro-card" tabindex="-1" autofocus>
         <span class="intro-watermark" aria-hidden="true"><svg viewBox="0 0 220 190"><path d="M157.27,107.26a1,1,0,0,1,.82,1.42l-46.75,80.85a1,1,0,0,1-.82.47H81.94a.94.94,0,0,1-.81-1.42l46.75-80.85a.94.94,0,0,1,.81-.47ZM129.48,84.09a1,1,0,0,1-.82-.47L81.13,1.42A.94.94,0,0,1,81.94,0h28.58a1,1,0,0,1,.82.47l47.53,82.2a.94.94,0,0,1-.81,1.42Z"/><path d="M135.13,1.42A.94.94,0,0,1,136,0h28.62a.93.93,0,0,1,.81.47l54.49,94.06a.93.93,0,0,1,0,.94l-54.49,94.06a.93.93,0,0,1-.81.47H136a.94.94,0,0,1-.82-1.42L189.34,95Zm-23.26,93.1a1,1,0,0,1,0,1L57.13,189.53a1,1,0,0,1-1.65,0L.13,95.48a1,1,0,0,1,0-1L54.87.47a1,1,0,0,1,1.65,0Z"/></svg></span>
         <div class="intro-logo" aria-hidden="true"><svg viewBox="0 0 220 190"><path d="M157.27,107.26a1,1,0,0,1,.82,1.42l-46.75,80.85a1,1,0,0,1-.82.47H81.94a.94.94,0,0,1-.81-1.42l46.75-80.85a.94.94,0,0,1,.81-.47ZM129.48,84.09a1,1,0,0,1-.82-.47L81.13,1.42A.94.94,0,0,1,81.94,0h28.58a1,1,0,0,1,.82.47l47.53,82.2a.94.94,0,0,1-.81,1.42Z"/><path d="M135.13,1.42A.94.94,0,0,1,136,0h28.62a.93.93,0,0,1,.81.47l54.49,94.06a.93.93,0,0,1,0,.94l-54.49,94.06a.93.93,0,0,1-.81.47H136a.94.94,0,0,1-.82-1.42L189.34,95Zm-23.26,93.1a1,1,0,0,1,0,1L57.13,189.53a1,1,0,0,1-1.65,0L.13,95.48a1,1,0,0,1,0-1L54.87.47a1,1,0,0,1,1.65,0Z"/></svg></div>
         <div class="intro-kicker">Keepers of the Chain</div>
-        <h2 class="intro-title">You are a Courier of the Hive</h2>
+        <h2 id="intro-title" class="intro-title">You are a Courier of the Hive</h2>
         <div class="intro-rule"></div>
         <p>Every three seconds, the Hive seals a new <b>block</b> — a parcel of everyone's stories, votes, and memories.</p>
         <p>No server carries it onward. Only the <b class="ally">Couriers</b>. Run each block to the next <b class="ally">Witness</b> before it slips into the <b class="foe">Fade</b>.</p>
@@ -379,7 +382,7 @@
         <div class="intro-creed">Run, Courier. Keep the chain alive.</div>
         <button id="intro-begin" class="intro-begin">▶ Begin delivery</button>
       </div>
-    </div>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

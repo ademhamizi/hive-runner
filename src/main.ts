@@ -291,9 +291,22 @@ function showToast(msg: string) {
 }
 
 // --- story intro (Keepers of the Chain) — skippable, shown once, replayable via 📖 Story ----
-const introEl = $("intro");
-const showIntro = () => { introEl.style.display = "flex"; };
-const hideIntro = () => { introEl.style.display = "none"; localStorage.setItem("hiverunner_intro", "1"); };
+// A native modal: focus moves in and back, Esc closes it, and the page behind it is inert.
+const introEl = $("intro") as HTMLDialogElement;
+let storyPaused = false; // the story paused this run, so closing it resumes; a run the player paused stays paused
+const showIntro = () => {
+  storyPaused = started && !paused && !lastGameOver;
+  if (storyPaused) togglePause();
+  introEl.showModal();
+};
+const hideIntro = () => introEl.close();
+introEl.addEventListener("close", () => {
+  if (storyPaused) { storyPaused = false; togglePause(); }
+  localStorage.setItem("hiverunner_intro", "1");
+});
+// The engine and this page listen for keys on window, which a modal doesn't stop. Catch them first, so
+// nothing jumps (or mutes) behind the story; what the keys do in the card itself still works.
+for (const type of ["keydown", "keyup"]) addEventListener(type, (e) => { if (introEl.open) e.stopPropagation(); }, true);
 $("intro-begin").addEventListener("click", hideIntro);
 $("story-btn").addEventListener("click", showIntro);
 if (!localStorage.getItem("hiverunner_intro") || new URLSearchParams(location.search).get("intro") === "1") showIntro();
