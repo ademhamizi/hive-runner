@@ -63,12 +63,14 @@ export class HiveFeed {
     this.busy = true;
     try {
       const gp = await this.rpc("condenser_api.get_dynamic_global_properties", []);
-      const head = Number(gp?.head_block_number) || 0; // a node may answer with a string, or nothing
-      if (!head) return;
-      this.ok = true;
-      if (!this.blockNum) this.blockNum = head;
+      // A node may answer with a string, a fraction, 1e308 or nothing. An unusable answer counts as a failure,
+      // so the next poll asks the next node.
+      const head = Math.floor(Number(gp?.head_block_number));
+      if (!Number.isSafeInteger(head) || head <= 0) throw new Error("no usable head block");
       if (head > this.lastFetched) {
         const blk = await this.rpc("block_api.get_block", { block_num: head });
+        // A head the node can't show is not believed: it would hide every real block after it.
+        if (!blk?.block) throw new Error(`block ${head} is missing`);
         const info = this.parse(head, blk?.block);
         this.blockNum = head;
         this.lastFetched = head;
@@ -76,6 +78,7 @@ export class HiveFeed {
         if (this.queue.length > HiveFeed.QUEUE_MAX) this.queue.splice(0, this.queue.length - HiveFeed.QUEUE_MAX);
         this.onBlock?.(info);
       }
+      this.ok = true;
     } catch {
       this.ok = false;
       this.nodeIdx = (this.nodeIdx + 1) % NODES.length; // rotate on failure
@@ -85,7 +88,9 @@ export class HiveFeed {
   }
 
   private parse(num: number, block: any): BlockInfo {
-    const info: BlockInfo = { num, witness: block?.witness ?? "", opCount: 0, transfers: 0, posts: 0, votes: 0, customJsons: 0 };
+    // a Hive account name is at most 16 characters: anything else is not drawn on a coin
+    const witness = typeof block?.witness === "string" && /^[a-z0-9.-]{3,16}$/.test(block.witness) ? block.witness : "";
+    const info: BlockInfo = { num, witness, opCount: 0, transfers: 0, posts: 0, votes: 0, customJsons: 0 };
     const txs = block?.transactions ?? [];
     for (const tx of txs) {
       for (const rawOp of tx.operations ?? []) {

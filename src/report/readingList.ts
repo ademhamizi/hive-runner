@@ -31,6 +31,7 @@ export function getReadingList(): SavedPost[] {
     return list
       .filter((p) => p && typeof p.author === "string" && typeof p.permlink === "string"
         && typeof p.title === "string" && Number.isFinite(p.savedAt))
+      .slice(0, MAX) // the cap holds on read too: something else may have written the key
       .map((p) => ({
         author: p.author, permlink: p.permlink, title: p.title, savedAt: p.savedAt,
         community: typeof p.community === "string" ? p.community : undefined,

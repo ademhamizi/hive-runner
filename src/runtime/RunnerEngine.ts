@@ -339,7 +339,6 @@ export class RunnerEngine {
     if (this.startHead === null && this.hiveFeed.blockNum) this.startHead = this.hiveFeed.blockNum;
     const start = this.startHead ?? Infinity;
     const blocks = this.hiveFeed.takeNewBlocks();
-    if (this.phase !== "play") return;
     // Every queued block counts toward the report, including those sealed while the run was paused;
     // only the newest drops a coin and sets the hazards, exactly as when the feed held one block.
     for (const b of blocks) if (b.num > start) this.tallyBlock(b, start);

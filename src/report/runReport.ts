@@ -12,7 +12,7 @@ export interface ReportData {
   score: number;
   level: number;
   levelName?: string;
-  seconds: number;
+  seconds: number;      // clock time from start to death, pauses included: the blocks below cover the same stretch
   bestBefore: number;   // personal best before this run (0 = first run)
   xp: number;           // XP this run earned
   tally?: RunTally;     // runner only
@@ -47,23 +47,36 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: strin
   if (text !== undefined) n.textContent = text;
   return n;
 }
+// Hive seals a block every 3 s. A run this long with none read means the nodes didn't answer.
+const UNREAD_AFTER_S = 10;
+const SHEET_SLACK_PX = 24;
 const fmt = (n: number) => Math.round(n).toLocaleString();
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /** Split the final score by source. Pickups are rounded and distance takes the rest, so the parts
  *  always add up to exactly the score on screen. If the rounded pickups alone pass the score (a death
- *  with almost no distance), the largest part gives back the difference instead. */
+ *  with almost no distance), the largest parts give back the difference, each down to 0 at most. */
 export function breakdown(score: number, t: RunTally) {
   const parts = SOURCES.map((s) => ({ ...s, pts: s.key === "time" ? 0 : Math.round(t.points[s.key]) }));
   const pickups = parts.reduce((a, p) => a + p.pts, 0);
   parts[0].pts = Math.max(0, score - pickups);
-  const over = pickups - score;
-  if (over > 0) parts.reduce((big, p) => (p.pts > big.pts ? p : big)).pts -= over;
+  let over = pickups - score;
+  for (const p of [...parts].sort((a, b) => b.pts - a.pts)) {
+    if (over <= 0) break;
+    const cut = Math.min(p.pts, over);
+    p.pts -= cut; over -= cut;
+  }
   return parts.filter((p) => p.pts > 0);
 }
 
 export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportActions) {
-  const scroll = h("div", "rr-scroll");
+  // The part that scrolls takes the focus and is a Tab stop, so the arrow keys, Page Down and End work in it.
+  const scroll = h("div", "rr-scroll quiet");
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "group");
+  scroll.setAttribute("aria-label", "Run summary");
+  scroll.addEventListener("blur", () => scroll.classList.remove("quiet"), { once: true }); // no focus ring until the player tabs
+  scroll.addEventListener("scroll", () => markMore(scroll), { passive: true });
 
   // 1 — headline
   const head = h("div", "rr-head");
@@ -116,9 +129,15 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
     a.target = "_blank"; a.rel = "noopener noreferrer";
     a.title = "Look this block up on a Hive block explorer";
     p.append(a, t.lastBlock !== t.firstBlock ? ` → #${t.lastBlock.toLocaleString()}` : "",
-      t.blocks >= span ? `), carrying ` : `). The ${t.blocks.toLocaleString()} the game read carried `,
-      h("b", "", `${fmt(t.ops)} operations`), ` from `, h("b", "", `${t.witnesses} witness${t.witnesses === 1 ? "" : "es"}`), `.`);
+      t.blocks >= span ? `)` : `). The ${t.blocks.toLocaleString()} the game read`);
+    if (t.ops > 0) p.append(t.blocks >= span ? `, carrying ` : ` carried `, h("b", "", `${fmt(t.ops)} operation${t.ops === 1 ? "" : "s"}`), ` from `, h("b", "", `${t.witnesses} witness${t.witnesses === 1 ? "" : "es"}`));
+    else if (t.blocks < span) p.append(` carried no operations`);
+    p.append(`.`);
     chain.append(p);
+    scroll.append(chain);
+  } else if (d.tally && d.seconds >= UNREAD_AFTER_S) {
+    const chain = h("section", "rr-sec");
+    chain.append(h("h3", "", "The chain you carried"), h("p", "rr-chain", "The game couldn't read Hive during this run, so there are no blocks to show."));
     scroll.append(chain);
   }
 
@@ -189,7 +208,23 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
   root.classList.add("show");
   scroll.scrollTop = 0;
   fitRunReport(root);
-  root.focus({ preventScroll: true }); // keyboard focus moves into the report (it holds focus until closed)
+  focusRunReport(root); // keyboard focus moves into the report (it holds focus until closed)
+}
+
+/** Put the keyboard focus on the part that scrolls. */
+export function focusRunReport(root: HTMLElement) {
+  root.querySelector<HTMLElement>(".rr-scroll")?.focus({ preventScroll: true });
+}
+
+// While there is more below, the bottom edge fades out: on a phone the scrollbar is invisible.
+function markMore(scroll: HTMLElement) {
+  scroll.classList.toggle("more", scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop > 4);
+}
+
+/** Does the report need the whole window? `overflow` is how many px don't fit over the stage. Going back
+ *  takes a full fit, so a window dragged across the boundary doesn't swap the layout at every pixel. */
+export function needsSheet(phone: boolean, overflow: number, isSheet: boolean): boolean {
+  return phone || overflow > (isSheet ? 0 : SHEET_SLACK_PX);
 }
 
 /** Where the report sits: over the stage when all of it fits there, else on the whole window ("sheet").
@@ -198,13 +233,15 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
 export function fitRunReport(root: HTMLElement) {
   const scroll = root.querySelector<HTMLElement>(".rr-scroll");
   if (!scroll) return;
+  const wasSheet = root.classList.contains("sheet");
   root.classList.remove("sheet");
   document.body.classList.remove("report-sheet"); // measure the page as it normally is, scrollbars included
-  const sheet = matchMedia("(max-width: 560px)").matches || scroll.scrollHeight > scroll.clientHeight;
+  const sheet = needsSheet(matchMedia("(max-width: 560px)").matches, scroll.scrollHeight - scroll.clientHeight, wasSheet);
   root.classList.toggle("sheet", sheet);
   // toasts move above the sheet's buttons, so they never cover the score
   document.body.classList.toggle("report-sheet", sheet);
   document.body.style.setProperty("--rr-foot", `${root.querySelector<HTMLElement>(".rr-foot")?.offsetHeight ?? 0}px`);
+  markMore(scroll);
 }
 
 export function hideRunReport(root: HTMLElement) {

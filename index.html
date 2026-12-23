@@ -199,6 +199,9 @@
       #run-report.show { display: flex; animation: rrIn .25s ease-out; }
       @keyframes rrIn { from { opacity: 0; transform: translate(-50%, 10px); } }
       .rr-scroll { flex: 1; overflow-y: auto; padding: 14px 16px 8px; }
+      .rr-scroll:focus-visible { outline-offset: -3px; }
+      .rr-scroll.quiet:focus { outline: none; } /* it takes focus as the report opens; the ring is for tabbing */
+      .rr-scroll.more { mask-image: linear-gradient(#000 calc(100% - 36px), transparent); } /* there is more below */
       .rr-head { text-align: center; }
       .rr-head h2 { margin: 0; font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #ff8a99; }
       .rr-score { font-size: 38px; font-weight: 900; line-height: 1.1; color: #fff; }
@@ -253,7 +256,7 @@
       #saved-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px; }
       #saved-head h2 { margin: 0; font-size: 14px; color: #d9b6ff; }
       #saved-count { flex: 1; color: #b9a6d6; }
-      #saved-close { width: 30px; height: 30px; padding: 0; border-radius: 50%; background: transparent; color: #9a93ae; }
+      #saved-close { width: 32px; height: 32px; padding: 0; border-radius: 50%; background: transparent; color: #9a93ae; }
       #saved-list { list-style: none; margin: 0; padding: 0 12px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; flex: 1; }
       .rl-item { display: flex; align-items: center; gap: 6px; }
       .rl-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 7px;
@@ -264,12 +267,11 @@
       .rl-title { font-weight: 700; color: #ece8f6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .rl-by { font-size: 11px; color: #8f88a3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .rl-item.read .rl-title { font-weight: 600; color: #8f88a3; }
-      .rl-x { flex: none; width: 26px; height: 26px; padding: 0; border-radius: 50%; background: transparent; color: #8f88a3; }
+      .rl-x { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; background: transparent; color: #8f88a3; }
       .rl-x:hover { color: #ff8a99; }
       .rl-empty { padding: 6px 2px; color: #8a8aa0; }
       #saved-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 12px; color: #8a8aa0; }
       #saved-clear { padding: 2px 6px; font-size: 11px; background: transparent; color: #8a8aa0; text-decoration: underline; }
-      #run-report:focus { outline: none; } /* it takes focus to hold it; the ring belongs on its controls */
       #saved-note.warn { color: #ffb27a; }
       .rr-pshead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
       .rr-pshead h3 { margin: 0; }
@@ -279,6 +281,7 @@
       #saved-open, .rr-saved, #saved-clear { min-height: 32px; white-space: nowrap; }
       @media (pointer: coarse) {
         #saved-open, .rr-saved, #saved-clear { min-height: 44px; padding-inline: 14px; }
+        .rr-again, .rr-contest { min-height: 44px; }
         #saved-close, .rl-x, .rr-close { width: 44px; height: 44px; }
       }
       /* weekly contest — collapsible so it never eats the game's viewport space */

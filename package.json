@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test indexer/index.test.mjs"
+    "test": "node --test indexer/index.test.mjs && node --test --experimental-strip-types src/report/report.test.ts"
   },
   "dependencies": {
     "pixi.js": "^8.6.0"
