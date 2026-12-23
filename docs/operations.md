@@ -19,31 +19,148 @@ basis. Measured in October 2026, runs were 3 to 9 hours apart. A posted score th
 to appear, and the game tells players so.
 
 Measured again on 2026-10-14 across 8 consecutive runs: gaps of 2.9 to 7.5 hours, averaging 5.5 —
-roughly a 20x shortfall against the requested cadence.
+roughly a 20x shortfall against the requested cadence. On 2026-12-10, over the previous 30 days:
+88 runs, 8.1 hours apart on average, 25.6 hours at worst. It is getting worse, not better.
 
 The `schedule:` cron was moved off the quarter hour (`7,22,37,52` rather than `*/15`) because almost
 every cron on GitHub is written `*/15` or `*/5`, so :00 :15 :30 :45 are the most contended slots on
 the platform. That is a mitigation, not a fix — scheduled events are best-effort by design.
 
 For a cadence you can rely on, trigger `workflow_dispatch` from a machine you control. That event is
-user-initiated and is not throttled the same way. Use **`scripts/indexer-cron.sh`**, which keeps the
-token out of the crontab, skips a trigger when a run is already active, and reports the usual causes
-of failure (expired token, missing Actions scope, workflow disabled after 60 days of repo inactivity)
-rather than failing silently:
+user-initiated and is not throttled the same way. Use **`scripts/indexer-cron.sh`**. It treats each
+press of "Run workflow" like a message on an unreliable network, borrowing TCP's answers:
+
+- **Stop-and-wait with an ACK.** One press in flight at a time; it counts as delivered only when its
+  run finishes successfully. No press while any run is queued or running.
+- **A timeout learnt from real run times** (RFC 6298: EstimatedRTT, DevRTT,
+  timeout = EstimatedRTT + max(60 s, 4·DevRTT)). A press whose run never appears is declared lost
+  and retried.
+- **Exponential backoff** on failure (2, 4, 8 min, then every 10 min), and **one alert** after 3 failures in a row
+  (an expired token, a missing Actions scope, GitHub down), then one "recovered" message.
+- **A stuck run is reported, once.** A short GitHub outage stays quiet (nobody here can fix it), but a
+  press still in flight after 3 hours raises one alert, then "recovered" when it clears. Checks on a
+  late run back off like retries, so a stuck run costs 6 GitHub calls an hour, not 60. The same goes
+  for GitHub's own scheduled run holding the line: checks back off, and if no indexer run has finished
+  successfully for 3 hours while the line is busy, one alert names the run holding it. The clock follows
+  the last success, not the blocking run, so new runs queueing behind a jam do not restart it. That is
+  not counted as a failure.
+- **A lock and a time limit on every GitHub call**, so copies can't pile up.
+- **No press it cannot record.** A press the state file does not remember is a press the next tick
+  sends again — every minute, for as long as the fault lasts. So the state is proved writable first,
+  and if it is not (a full disk, a read-only state directory) the press is withheld and the reason is
+  alerted instead, every tick, until it is fixed.
+- **Keepalive:** a workflow GitHub disabled after 60 days of repo inactivity is switched back on (with
+  an alert); one a person disabled is left off.
+
+Needs `bash`, `flock`, `env`, `sh`, `cron`, `gh`, `/proc` and coreutils (`date`, `stat`, `timeout`,
+`mktemp`, `realpath`) — all present on any ordinary Linux box. The token file and the state directory
+must be owned by the user whose crontab runs it (or by root) and must not be writable by group or
+others, and neither may any directory above them unless it is sticky like `/tmp`: anyone who can
+create names in those directories can swap one under the script between the moment it checks a file
+and the moment it opens it, and anyone who can write a parent can swap the whole directory.
+
+Install, as an ordinary user (no root):
 
 ```
-*/10 * * * * /path/to/indexer-cron.sh >> /var/log/hive-runner-indexer.log 2>&1
+# 1. a fine-grained token, only hdev-core/hive-runner, Actions: read and write, nothing else
+install -m 600 /dev/null ~/.hive-runner-indexer.env
+echo 'GH_TOKEN=github_pat_...' > ~/.hive-runner-indexer.env
+# that mode is enforced: the file is sourced, so it is refused unless it is a regular file this
+# user can read, with no group or other bits. A root-owned secret is accepted if this user can read
+# it, and refused on readability if it cannot — so chmod 600 as root locks the cron user out
+
+# 2. check it: every step except the press (it writes no state and no log)
+scripts/indexer-cron.sh --dry-run
+
+# 3. crontab -e
+MAILTO=you@example.com
+* * * * * /path/to/indexer-cron.sh
 ```
 
-Install notes, including the exact token scope, are in the script's header. Runs are serialised by the
-workflow's concurrency group, so an overlapping trigger queues rather than stacking.
+The script wakes every minute but presses only every `HIVE_RUNNER_INTERVAL` seconds (600 by default);
+most minutes it reads one small file and exits without a network call. It prints nothing unless a human
+is needed, so cron's `MAILTO` delivers exactly the alerts, and `HIVE_RUNNER_ALERT_CMD` gets the alerts too
+(it is run without `GH_TOKEN` in its environment and without the lock, so an alert command that
+backgrounds something cannot wedge the next tick). **Keep `MAILTO` set even if you wire up
+`HIVE_RUNNER_ALERT_CMD`:** the faults that happen before, or because, the state and log cannot be used
+reach stderr only — an uncreatable state directory or lock file, a state directory (or one above it)
+that others can write, a state name that is not a regular file, an invalid setting, a missing `date`,
+and a log that cannot be written. There is nowhere to log those and no state to remember having said
+them, so they repeat on stderr every tick until they are fixed. A failed state write is the one
+exception in that family: the tick that withholds a press because of it *does* reach `ALERT_CMD`.
+Its log and state live in `~/.local/state/hive-runner/`; `indexer-cron.sh --status` shows what it has
+learnt. All settings are in the script's header. Tests: `bash scripts/test/indexer-cron.test.sh` (any
+Linux; a pretend GitHub, so no token or network needed).
 
 ### Why this matters more than it looks
 
 On 2026-10-14 the first real score reached the leaderboard, after 1,301 indexer runs over 3.5 months
 had found nothing. Until a second player arrives, every one of those runs is still a no-op — so the
-thing worth watching is not whether the indexer runs, but whether it ever finds anything. A leaderboard
-that reports `contests: {}` for N consecutive weeks should notify someone; nothing does that today.
+thing worth watching is not whether the indexer runs, but whether it ever finds anything. The
+leaderboard watch below does that.
+
+## Leaderboard watch
+
+`scripts/leaderboard-watch.mjs` fails when the leaderboard has gone silent because something broke.
+`.github/workflows/leaderboard-watch.yml` runs it every 6 hours. It reads only public data (the two
+files the game reads, and public Hive nodes), so it needs no credentials.
+
+An empty leaderboard is not a fault on its own: from July to October 2026 it was empty because nobody
+played. So the watch alerts only on evidence of a fault:
+
+| Check | Fires when | Means |
+|---|---|---|
+| stale | the indexer has not published for 36 h | it is not running |
+| behind | its checkpoint is 36 h of blocks behind the chain head | it runs, but does not scan |
+| missed | a score that passes the indexer's own rules is on chain, in a block it already scanned, but not in `state.json` | it scans, but does not find |
+| unpublished | a score `state.json` records is not in `leaderboard.json`, the file the game reads (or shows lower) | it finds, but does not publish |
+
+For "missed", the watch reads the recent scores of every player the indexer already knows, plus any
+account in `HIVE_RUNNER_WATCH_ACCOUNTS`. It replays them through the indexer's own `processBlocks()`, so
+the anti-cheat check, the one-run-at-a-time rule and the best-score-per-week rule apply exactly as in a
+real run. When none of those players has posted, it reports an empty game, not a fault.
+
+"Unpublished" allows for two things. The file keeps only the top 100 per week, so a score ranked below a
+full week's last row is left out on purpose. And raw.githubusercontent.com caches each file for up to 5
+minutes, so just after a publish one file can be newer than the other: the watch reads both again after
+5 minutes before it alerts.
+
+**Why 36 hours.** An hourly check over all 1,530 indexer runs from July to December 2026 would have
+raised this many false alarms:
+
+| Limit | 12 h | 18 h | 24 h | 30 h | 36 h |
+|---|---|---|---|---|---|
+| False alarms | 11 | 3 | 1 | 0 | 0 |
+
+Method: a check every hour from 1 Jul to 11 Dec 2026, each against the newest `leaderboard.json` in git
+history (its `updated` time). A false alarm is one stretch of hours in a row over the limit. Counting
+gaps between runs from the Actions API instead (14 Aug to 14 Dec) gives 15 to 16 at 12 h; the rows from 18 h up
+are the same either way.
+
+The worst real gap between runs was 25.6 h, so 36 h leaves about 10 h of margin. One run scans at most
+40,000 blocks (about 33 h of chain), so past 36 h a single run can no longer catch up. When the indexer
+runs more often, lower the limit with `HIVE_RUNNER_STALE_HOURS`.
+
+**When it fires**, the run log names the check and the numbers.
+- **stale** or **behind**: look at the indexer's latest runs; see the next section.
+- **unpublished**: the checkpoint has the score but the public file does not. The bug is in the step that
+  builds `leaderboard.json` from `state.json` (`finalize()` in `indexer/index.mjs`).
+- **missed**: the log names the account, block and week. Find why the indexer dropped that score before
+  paying prizes for that week. Once fixed, set `lastBlock` in `indexer/state.json` to before that block
+  and re-run.
+
+**Could not check** (the files could not be read, after 3 tries) is not "broken". One such check is
+only a warning on the run; two in a row, 6 hours apart, fail it, so a real outage still turns red. The
+workflow keeps the previous result in the Actions cache.
+
+**Who gets the alert.** GitHub notifies the person who created a scheduled workflow, or, after that,
+whoever edited its `cron:` line or disabled and re-enabled it. To get the alerts yourself, disable and
+re-enable "Leaderboard watch" once in the Actions tab. The script also runs from any machine with
+Node 20 and nothing else; run there, it also covers a GitHub outage that stops both workflows.
+
+**Its blind spot.** Until a known player posts again, "missed" has nothing to check. A test account
+that posts a score now and then, added to `HIVE_RUNNER_WATCH_ACCOUNTS`, closes that gap. Posting needs
+that account's key, so whoever owns the account runs that part.
 
 ## When the indexer fails
 
@@ -66,3 +183,7 @@ can still be forged, so the review and a small prize pool are the real protectio
 `npm test` runs the indexer's unit tests (`indexer/index.test.mjs`, no dependencies), then the run
 report's (`src/report/report.test.ts`, bundled with Vite's esbuild, so run `npm install` first). The
 indexer workflow runs the indexer's tests before every scan.
+
+`node --test scripts/test/leaderboard-watch.test.mjs` runs the watch's tests: each check firing, and
+staying quiet when it should, with no network. The watch workflow runs them before every check, so a
+change to the indexer that breaks the watch shows up as a red run.
