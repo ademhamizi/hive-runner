@@ -45,8 +45,19 @@ press of "Run workflow" like a message on an unreliable network, borrowing TCP's
   the last success, not the blocking run, so new runs queueing behind a jam do not restart it. That is
   not counted as a failure.
 - **A lock and a time limit on every GitHub call**, so copies can't pile up.
+- **No press it cannot record.** A press the state file does not remember is a press the next tick
+  sends again — every minute, for as long as the fault lasts. So the state is proved writable first,
+  and if it is not (a full disk, a read-only state directory) the press is withheld and the reason is
+  alerted instead, every tick, until it is fixed.
 - **Keepalive:** a workflow GitHub disabled after 60 days of repo inactivity is switched back on (with
   an alert); one a person disabled is left off.
+
+Needs `bash`, `flock`, `env`, `sh`, `cron`, `gh`, `/proc` and coreutils (`date`, `stat`, `timeout`,
+`mktemp`, `realpath`) — all present on any ordinary Linux box. The token file and the state directory
+must be owned by the user whose crontab runs it (or by root) and must not be writable by group or
+others, and neither may any directory above them unless it is sticky like `/tmp`: anyone who can
+create names in those directories can swap one under the script between the moment it checks a file
+and the moment it opens it, and anyone who can write a parent can swap the whole directory.
 
 Install, as an ordinary user (no root):
 
@@ -54,6 +65,9 @@ Install, as an ordinary user (no root):
 # 1. a fine-grained token, only hdev-core/hive-runner, Actions: read and write, nothing else
 install -m 600 /dev/null ~/.hive-runner-indexer.env
 echo 'GH_TOKEN=github_pat_...' > ~/.hive-runner-indexer.env
+# that mode is enforced: the file is sourced, so it is refused unless it is a regular file this
+# user can read, with no group or other bits. A root-owned secret is accepted if this user can read
+# it, and refused on readability if it cannot — so chmod 600 as root locks the cron user out
 
 # 2. check it: every step except the press (it writes no state and no log)
 scripts/indexer-cron.sh --dry-run
@@ -65,7 +79,15 @@ MAILTO=you@example.com
 
 The script wakes every minute but presses only every `HIVE_RUNNER_INTERVAL` seconds (600 by default);
 most minutes it reads one small file and exits without a network call. It prints nothing unless a human
-is needed, so cron's `MAILTO` delivers exactly the alerts (`HIVE_RUNNER_ALERT_CMD` adds another channel).
+is needed, so cron's `MAILTO` delivers exactly the alerts, and `HIVE_RUNNER_ALERT_CMD` gets the alerts too
+(it is run without `GH_TOKEN` in its environment and without the lock, so an alert command that
+backgrounds something cannot wedge the next tick). **Keep `MAILTO` set even if you wire up
+`HIVE_RUNNER_ALERT_CMD`:** the faults that happen before, or because, the state and log cannot be used
+reach stderr only — an uncreatable state directory or lock file, a state directory (or one above it)
+that others can write, a state name that is not a regular file, an invalid setting, a missing `date`,
+and a log that cannot be written. There is nowhere to log those and no state to remember having said
+them, so they repeat on stderr every tick until they are fixed. A failed state write is the one
+exception in that family: the tick that withholds a press because of it *does* reach `ALERT_CMD`.
 Its log and state live in `~/.local/state/hive-runner/`; `indexer-cron.sh --status` shows what it has
 learnt. All settings are in the script's header. Tests: `bash scripts/test/indexer-cron.test.sh` (any
 Linux; a pretend GitHub, so no token or network needed).

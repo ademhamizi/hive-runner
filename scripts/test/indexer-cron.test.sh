@@ -7,7 +7,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="${INDEXER_CRON:-$HERE/../indexer-cron.sh}"   # INDEXER_CRON: test another copy
 PASSED=0; FAILED=0; WORLDS=()
-trap 'rm -rf "${WORLDS[@]}"' EXIT
+trap 'chmod -R u+rwx "${WORLDS[@]}" 2>/dev/null; rm -rf "${WORLDS[@]}"' EXIT
+trap 'exit 130' INT   # an interrupted run must not exit 0 and read as a pass
 
 # A fresh world: no state, an active workflow, no runs, a working button, the clock at T.
 world() {
@@ -15,7 +16,7 @@ world() {
   cp "$HERE/fake-gh" "$W/bin/gh"; cp "$HERE/fake-curl" "$W/bin/curl"; chmod +x "$W/bin/gh" "$W/bin/curl"
   printf 'Contest indexer\tactive\n' > "$W/workflows.tsv"
   : > "$W/runs.tsv"; : > "$W/calls.log"; : > "$W/alerts"; echo ok > "$W/dispatch"
-  echo 'GH_TOKEN=not-a-real-token' > "$W/env"
+  echo 'GH_TOKEN=not-a-real-token' > "$W/env"; chmod 600 "$W/env"   # as the install step prescribes
   BINPATH="$W/bin:$PATH"
   T=1800000000; ADAPTIVE=""
   echo; echo "== $1"
@@ -25,11 +26,17 @@ world() {
 # ADAPTIVE, if set, is passed as HIVE_RUNNER_ADAPTIVE)
 tick() {
   local acmd="cat >> '$W/alerts'"; if [ -n "${ALERT_CMD:-}" ]; then acmd="$ALERT_CMD"; fi
-  env PATH="$BINPATH" FAKE_GH_DIR="$W" FAKE_TEST_PID="$$" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
-      HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+  # timeout wraps env, not the other way round: env resolves its command with the NEW PATH, and one
+  # world deliberately removes timeout from it.
+  timeout -k 5 30 env PATH="$BINPATH" FAKE_GH_DIR="$W" FAKE_TEST_PID="$$" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
+      HIVE_RUNNER_STATE_DIR="${STATE_DIR_OVERRIDE:-$W/state}" HIVE_RUNNER_CALL_TIMEOUT=2 \
       HIVE_RUNNER_ALERT_CMD="$acmd" ${ADAPTIVE:+"HIVE_RUNNER_ADAPTIVE=$ADAPTIVE"} \
       "$BASH" "$SCRIPT" "$@" > "$W/out" 2> "$W/err"
   RC=$?
+  # 30s is far longer than anything here legitimately takes (the slowest world waits 3s). A tick that
+  # hits it has wedged — a FIFO or a symlink the script opened instead of refusing — and the suite
+  # must report that as a failure rather than hanging forever, which is what it used to do.
+  if [ "$RC" = 124 ] || [ "$RC" = 137 ]; then echo "  !! tick did not return within 30s (wedged)"; fi
 }
 later()   { T=$(( T + $1 )); }                                   # the clock moves on
 finish()  {  # finish <run id> <seconds it took> <conclusion>: GitHub completes a run
@@ -304,7 +311,7 @@ world "Missing pieces are named, not hidden"
 : > "$W/env"; tick
 check "no token: says where it belongs" has "$W/state/indexer.log" "GH_TOKEN is not set; put it in $W/env"
 world "Missing gh"
-mkdir "$W/nogh"; for t in date flock timeout mkdir cat mv wc tr cut sh sed; do ln -s "$(command -v "$t")" "$W/nogh/$t"; done
+mkdir "$W/nogh"; for t in date flock timeout mkdir cat mv wc tr cut sh sed stat env; do ln -s "$(command -v "$t")" "$W/nogh/$t"; done
 BINPATH="$W/nogh"; tick
 check "no gh: says how to get it" has "$W/state/indexer.log" "gh is not installed: https://cli.github.com"
 world "Workflow name is wrong"
@@ -456,6 +463,285 @@ check "at the 5-minute floor" is "$GAP" 300
 echo 'fail:HTTP 502: Bad Gateway' > "$W/dispatch"; waits=""
 for i in 1 2 3 4; do tick; waits="$waits $(( $(st next_due) - T ))"; T=$(st next_due); done
 check "failed presses still back off 2, 4, 8, then 10 min (HIVE_RUNNER_INTERVAL), not the adaptive 5" is "$waits" " 120 240 480 600"
+
+world "The sourced env file at the documented mode 600 is accepted"
+chmod 600 "$W/env"; tick
+check "the install the header prescribes works" is "$(presses)" 1
+
+world "An env file others can read is refused: the token stops being a secret"
+chmod 640 "$W/env"; tick
+check "it refuses to source it, and says how to fix it" has "$W/state/indexer.log" "refusing to source it: chmod 600"
+check "naming the mode it found" has "$W/state/indexer.log" "(mode 640)"
+check "it presses nothing" is "$(presses)" 0
+check "and reaches GitHub for nothing at all" not test -s "$W/calls.log"
+later 120; tick; later 240; tick
+check "after three refusals in a row a human is told" has "$W/alerts" "failures in a row"
+
+world "An env file group-writable is refused: someone else would choose what runs"
+chmod 620 "$W/env"; tick
+check "it refuses to source it" has "$W/state/indexer.log" "refusing to source it: chmod 600"
+check "and presses nothing" is "$(presses)" 0
+
+world "An env file world-writable is refused as well"
+chmod 602 "$W/env"; tick
+check "it refuses to source it" has "$W/state/indexer.log" "refusing to source it: chmod 600"
+check "and presses nothing" is "$(presses)" 0
+
+world "Mode 700 is fine: only the group and other bits matter"
+chmod 700 "$W/env"; tick
+check "an executable-but-private file is still private" is "$(presses)" 1
+
+world "An env file owned by someone else is refused"
+if [ "$(id -u)" = 0 ]; then
+  echo "  skip  (running as root: every file is this user's)"
+else
+  env HIVE_RUNNER_ENV=/etc/hostname PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" \
+      HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+      "$BASH" "$SCRIPT" > "$W/out" 2> "$W/err" || true
+  check "it refuses a file it does not own" has "$W/state/indexer.log" "refusing to source it"
+  check "and presses nothing" is "$(presses)" 0
+fi
+
+world "A press that cannot be recorded is not sent: a full disk must not become 60 presses an hour"
+if [ "$(id -u)" = 0 ]; then
+  echo "  skip  (running as root: a read-only directory is still writable)"
+else
+  cycle 20                           # one healthy cycle first, so a state and a lock already exist
+  before=$(presses)
+  chmod 500 "$W/state"               # no new file can be created here: a full disk, in effect
+  T=$(st next_due); tick
+  check "the press is withheld, because it could not be recorded" is "$(presses)" "$before"
+  check "it says so on stderr, where cron mails it" has "$W/err" "cannot write"
+  check "and the write branch is what caught it, not the rename" has "$W/err" "the record could not be written"
+  check "and names the directory to look at" has "$W/err" "$W/state"
+  check "the tick fails, so cron does not think it went fine" not is "$RC" 0
+  later 60; tick
+  check "the next tick presses nothing either" is "$(presses)" "$before"
+  chmod 700 "$W/state"               # the disk is fixed
+  later 60; tick
+  check "once the state can be written, it presses" is "$(presses)" "$(( before + 1 ))"
+  check "and remembers that press" is "$(st pending_since)" "$T"
+fi
+
+world "--dry-run reports an unwritable state instead of claiming it would press"
+if [ "$(id -u)" = 0 ]; then
+  echo "  skip  (running as root: a read-only directory is still writable)"
+else
+  tick --dry-run                     # a first dry run, which creates the lock file
+  check "it would press while the state folder is writable" has "$W/out" "every check passed; would press"
+  chmod 500 "$W/state"
+  tick --dry-run
+  check "with the folder read-only it says it would NOT press" has "$W/out" "would NOT press"
+  check "and no longer claims every check passed" not has "$W/out" "every check passed; would press"
+  chmod 700 "$W/state"
+fi
+
+world "The env file is checked and sourced through ONE descriptor, so \$PATH cannot substitute another"
+mkdir -p "$W/pathdir"
+echo 'GH_TOKEN=the-real-one' > "$W/myenv"; chmod 600 "$W/myenv"
+printf 'GH_TOKEN=substituted\ntouch "%s/PWNED"\n' "$W" > "$W/pathdir/myenv"; chmod 666 "$W/pathdir/myenv"
+( cd "$W" && env PATH="$W/bin:$W/pathdir:$PATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" \
+    HIVE_RUNNER_ENV=myenv HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+    "$BASH" "$SCRIPT" > "$W/out" 2> "$W/err" ) || true
+check "a slash-less HIVE_RUNNER_ENV reads the file in the cwd, not the one on \$PATH" test ! -e "$W/PWNED"
+check "and the tick gets on with its work" is "$(presses)" 1
+
+world "A file this user cannot read is refused through fail, not a bare bash error"
+for m in 000 100 200; do
+  chmod "$m" "$W/env"; : > "$W/calls.log"; tick
+  check "mode $m: refused with the remedy named" has "$W/state/indexer.log" "cannot be opened for reading by this user"
+  check "mode $m: and nothing is pressed" is "$(presses)" 0
+  later 600
+done
+chmod 600 "$W/env"
+check "the refusals were counted, so a human is alerted" has "$W/alerts" "failures in a row"
+
+world "Anything that is not a regular file at \$ENV_FILE is named as such, and never opened"
+mkfifo "$W/fifoenv"
+env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/fifoenv" \
+    HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+    timeout 10 "$BASH" "$SCRIPT" > "$W/out" 2> "$W/err"; RC=$?
+check "a FIFO is refused, and does not hang the tick on open" is "$RC" 1
+check "the message says what is wrong with it" has "$W/state/indexer.log" "is not a regular file"
+check "and nothing is pressed" is "$(presses)" 0
+mkdir -p "$W/direnv"; later 600
+env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/direnv" \
+    HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+    timeout 10 "$BASH" "$SCRIPT" > "$W/out" 2> "$W/err" || true
+check "a directory is refused the same way" has "$W/state/indexer.log" "is not a regular file"
+
+world "A stale, unwritable state.tmp is cleared, never renamed over the live state"
+# On the ACK path save_state is the tick's last act, so nothing repairs a bad write afterwards:
+# this is where a dropped redirect status turns into the planted record BECOMING the live state.
+tick                                      # press
+id=$(st pending_id); finish "$id" 20 success; later 60
+printf 'next_due=1\nfails=9\nsrtt_ms=999000\n' > "$W/state/state.tmp"; chmod 400 "$W/state/state.tmp"
+tick                                      # the ACK, with the stale .tmp in the way
+check "the ACK is recorded" is "$(st last_ack)" "$T"
+check "the stale record did not become the state" is "$(st fails)" 0
+check "the RTT learnt from this very ACK is in the state" is "$(st srtt_ms)" 20000
+check "and no .tmp is left behind" test ! -e "$W/state/state.tmp"
+
+world "An unwritable state on the ACK path says so instead of stalling silently"
+tick                                      # press, so there is something in flight
+id=$(st pending_id); finish "$id" 20 success; later 60
+chmod 500 "$W/state"
+tick
+check "the ACK tick fails loudly" not is "$RC" 0
+check "and cron is told why" has "$W/err" "cannot write"
+chmod 700 "$W/state"
+
+world "The withheld press reaches the operator's own alert channel, not only cron mail"
+cycle 20
+chmod 500 "$W/state"; T=$(st next_due); tick
+check "HIVE_RUNNER_ALERT_CMD is invoked for this fault too" has "$W/alerts" "a press could not be recorded"
+check "and cron's MAILTO gets it as well" has "$W/err" "a press could not be recorded"
+chmod 700 "$W/state"
+
+world "A lock that cannot be created is explained, not left to bash"
+mkdir -p "$W/state"; chmod 500 "$W/state"
+tick
+check "it names the lock file and where to look" has "$W/err" "cannot create the lock file"
+check "and says nothing raw about permissions" not has "$W/err" "Permission denied"
+check "nothing is pressed" is "$(presses)" 0
+chmod 700 "$W/state"
+
+world "A log that cannot be written sends its lines to stderr rather than losing them"
+cycle 20
+chmod 400 "$W/state/indexer.log"; T=$(st next_due); tick
+check "the press still happens" is "$(presses)" 2
+check "and the line nobody could log is on stderr instead" has "$W/err" "sent: pressed 'Run workflow'"
+check "with nothing raw about permissions alongside it" not has "$W/err" "Permission denied"
+chmod 600 "$W/state/indexer.log"
+
+world "The state files are never written through a name someone else planted"
+echo "VICTIM" > "$W/victim"
+cycle 20
+ln -sf "$W/victim" "$W/state/state.probe"; ln -sf "$W/victim" "$W/state/state.tmp"
+tick --dry-run
+check "a dry run does not write through the planted .probe" is "$(cat "$W/victim")" "VICTIM"
+later 60; tick
+check "nor does a real press write through the planted .tmp" is "$(cat "$W/victim")" "VICTIM"
+
+world "The alert command is not handed the token"
+echo 'HTTP 401' > "$W/dispatch"
+ALERT_CMD="printenv GH_TOKEN >> '$W/leak'" tick; later 120
+ALERT_CMD="printenv GH_TOKEN >> '$W/leak'" tick; later 240
+ALERT_CMD="printenv GH_TOKEN >> '$W/leak'" tick
+check "the alert fired" has "$W/state/indexer.log" "ALERT: 3 failures in a row"
+check "but GH_TOKEN was not in its environment" test ! -s "$W/leak"
+
+world "A token file in a directory others can write is refused: a name there can be swapped under us"
+mkdir -p "$W/open"; cp "$W/env" "$W/open/env"; chmod 600 "$W/open/env"; chmod 777 "$W/open"
+env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/open/env" \
+    HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+    "$BASH" "$SCRIPT" > "$W/out" 2> "$W/err" || true
+check "the directory is named, with the fix" has "$W/state/indexer.log" "can be written by group or others"
+check "and nothing is pressed" is "$(presses)" 0
+chmod 700 "$W/open"; later 600
+env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/open/env" \
+    HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
+    "$BASH" "$SCRIPT" > "$W/out" 2> "$W/err" || true
+check "a private directory is fine" is "$(presses)" 1
+
+world "The state directory is held to the same rule as the token file"
+tick                                       # a healthy tick first, so the directory exists
+chmod 777 "$W/state"; later 600; tick
+# Stderr, not the log: the refusal must come BEFORE anything is written in the suspect directory,
+# so there is deliberately nothing to log it with. (A symlinked log is the whole point.)
+check "a world-writable state directory is refused" has "$W/err" "can be written by group or others"
+check "and the refusal is not written into the suspect directory" not has "$W/state/indexer.log" "can be written by group or others"
+check "and no second press goes out" is "$(presses)" 1
+chmod 700 "$W/state"
+
+world "A state file that is a directory is refused, not renamed into"
+mkdir -p "$W/state/state"
+tick
+check "it says which name is wrong" has "$W/err" "is not a regular file"
+check "and presses nothing, instead of pressing every minute" is "$(presses)" 0
+rmdir "$W/state/state"
+
+world "The token never rides out inside gh's own error text"
+cat > "$W/bin/gh" <<EOS
+#!/usr/bin/env bash
+echo "error: proxy rejected request Authorization=Bearer \$GH_TOKEN" >&2
+exit 1
+EOS
+chmod +x "$W/bin/gh"
+echo 'GH_TOKEN=ghp_SECRET_abcdef1234567890' > "$W/env"; chmod 600 "$W/env"
+tick
+check "the failure is reported" has "$W/state/indexer.log" "fail #1"
+check "but the token is masked in it" not has "$W/state/indexer.log" "ghp_SECRET_abcdef1234567890"
+check "and the mask is visible, so nobody wonders what was there" has "$W/state/indexer.log" "***"
+later 120; tick; later 240; tick
+check "nor does it reach the alert channel" not has "$W/alerts" "ghp_SECRET_abcdef1234567890"
+
+world "The lock is never handed to a child, which would wedge every later tick"
+echo 'HTTP 401' > "$W/dispatch"            # three failures in a row, so the alert command runs
+acmd="readlink -v /proc/self/fd/9 > '$W/childfd9' 2>&1; printenv GH_TOKEN >> '$W/childenv'; cat > /dev/null"
+ALERT_CMD="$acmd" tick; later 120
+ALERT_CMD="$acmd" tick; later 240
+ALERT_CMD="$acmd" tick
+check "the alert fired, so the child really ran" has "$W/state/indexer.log" "ALERT: 3 failures in a row"
+check "the child has no fd 9 at all" not has "$W/childfd9" "lock"
+check "and no GH_TOKEN either" test ! -s "$W/childenv"
+
+world "The lock is not handed to gh either, only to the alert command"
+cat > "$W/bin/gh" <<EOS
+#!/usr/bin/env bash
+{ echo ran; readlink -v /proc/self/fd/9; } > '$W/ghfd9' 2>&1
+echo "error: nope" >&2
+exit 1
+EOS
+chmod +x "$W/bin/gh"
+tick
+check "gh really ran" has "$W/ghfd9" "ran"
+check "and it had no fd 9" not has "$W/ghfd9" "lock"
+
+world "A token wrapped across two lines is still masked"
+cat > "$W/bin/gh" <<EOS
+#!/usr/bin/env bash
+echo "error: proxy rejected request Authorization=Bearer \${GH_TOKEN:0:12}" >&2
+echo "\${GH_TOKEN:12} (continued)" >&2
+exit 1
+EOS
+chmod +x "$W/bin/gh"
+echo 'GH_TOKEN=ghp_SECRET_abcdef1234567890' > "$W/env"; chmod 600 "$W/env"
+tick; later 120; tick; later 240; tick
+check "the pieces are not rejoined into the token in the log" not has "$W/state/indexer.log" "ghp_SECRET_a bcdef1234567890"
+check "nor is the token itself there in any form" not has "$W/state/indexer.log" "bcdef1234567890"
+check "nor does either reach the alert channel" not has "$W/alerts" "bcdef1234567890"
+
+world "A world-writable state directory is refused BEFORE anything is written in it"
+echo "please do not truncate me" > "$W/victim"
+mkdir -p "$W/state"; chmod 777 "$W/state"
+ln -s "$W/victim" "$W/state/lock"
+tick
+check "the directory is refused" has "$W/err" "can be written by group or others"
+check "and the symlinked lock was never truncated" has "$W/victim" "please do not truncate me"
+check "and nothing was appended into it either" not has "$W/victim" "hive-runner indexer"
+check "and nothing is pressed" is "$(presses)" 0
+rm -f "$W/state/lock"; chmod 700 "$W/state"
+
+world "A parent directory others can write is refused too"
+mkdir -p "$W/open/inner"; chmod 777 "$W/open"; chmod 700 "$W/open/inner"
+STATE_DIR_OVERRIDE="$W/open/inner" tick
+check "it names the parent, not just the leaf" has "$W/err" "is above"
+check "and says how to fix it" has "$W/err" "chmod go-w"
+check "and presses nothing" is "$(presses)" 0
+
+world "gh.err is checked like every other name in the state directory"
+mkdir -p "$W/state"; mkfifo "$W/state/gh.err"
+tick
+check "a FIFO there is refused, not opened" has "$W/err" "is not a regular file"
+check "rather than wedging the tick while holding the lock" is "$(presses)" 0
+rm -f "$W/state/gh.err"
+
+world "A missing timeout is named like the other missing tools"
+mkdir "$W/noto"; for t in date flock mkdir cat mv wc tr cut sh sed stat env; do ln -s "$(command -v "$t")" "$W/noto/$t"; done
+cp "$W/bin/gh" "$W/noto/gh"; chmod +x "$W/noto/gh"
+BINPATH="$W/noto"; tick
+check "it says which tool and which package" has "$W/state/indexer.log" "timeout is not installed (package coreutils)"
 
 echo
 refused="$(cat "${WORLDS[@]/%//refused}" 2>/dev/null || true)"   # fake-curl refuses any call but the right one
