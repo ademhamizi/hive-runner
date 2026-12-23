@@ -130,7 +130,8 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
     a.title = "Look this block up on a Hive block explorer";
     p.append(a, t.lastBlock !== t.firstBlock ? ` → #${t.lastBlock.toLocaleString()}` : "",
       t.blocks >= span ? `)` : `). The ${t.blocks.toLocaleString()} the game read`);
-    if (t.ops > 0) p.append(t.blocks >= span ? `, carrying ` : ` carried `, h("b", "", `${fmt(t.ops)} operation${t.ops === 1 ? "" : "s"}`), ` from `, h("b", "", `${t.witnesses} witness${t.witnesses === 1 ? "" : "es"}`));
+    if (t.ops > 0) p.append(t.blocks >= span ? `, carrying ` : ` carried `, h("b", "", `${fmt(t.ops)} operation${t.ops === 1 ? "" : "s"}`));
+    if (t.ops > 0 && t.witnesses > 0) p.append(` from `, h("b", "", `${t.witnesses} witness${t.witnesses === 1 ? "" : "es"}`));
     else if (t.blocks < span) p.append(` carried no operations`);
     p.append(`.`);
     chain.append(p);

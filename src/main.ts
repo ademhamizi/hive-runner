@@ -889,11 +889,11 @@ function onState(s: EngineState) {
     // Clock time, not s.elapsed (play time, which the contest uses): Hive keeps sealing blocks during a pause,
     // and the report prints this next to the number of blocks sealed.
     const seconds = Math.max(s.elapsed, Date.now() - runStartMs) / 1000;
+    setBehindReport(true); // at once, so nothing behind can be clicked while the report is on its way
     // This runs inside the engine's update(), in the frame the player dies in. Building the report there froze
     // that frame, the longer the more posts were found, so it is built in the next one.
     requestAnimationFrame(() => {
       if (!lastGameOver) return; // the scene was restarted in between
-      setBehindReport(true);
       renderRunReport(runReportEl, {
         score: s.score, level: s.level, levelName: s.tally ? levelArc(s.level).name : undefined, seconds,
         bestBefore, xp: prog.xpGained, tally: s.tally, posts: runPosts, saved: savedPosts().length,

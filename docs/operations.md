@@ -63,5 +63,6 @@ can still be forged, so the review and a small prize pool are the real protectio
 
 ## Tests
 
-`npm test` runs the indexer's unit tests (`indexer/index.test.mjs`, no dependencies). The indexer
-workflow runs them before every scan.
+`npm test` runs the indexer's unit tests (`indexer/index.test.mjs`, no dependencies), then the run
+report's (`src/report/report.test.ts`, bundled with Vite's esbuild, so run `npm install` first). The
+indexer workflow runs the indexer's tests before every scan.
