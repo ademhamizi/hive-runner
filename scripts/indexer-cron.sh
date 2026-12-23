@@ -31,8 +31,8 @@
 #     adds 5 minutes, always within 5 to 20 minutes. It changes only when the next press goes out.
 #
 # INSTALL (any always-on Linux box with bash, coreutils (date, stat, timeout, mktemp, realpath),
-# flock, env, sh, cron, gh and /proc; no root needed). The token file and the state directory must
-# be owned by this user (or root) and not writable by group or others, and so must every directory
+# flock, env, sh, cron, gh and /proc, plus curl for the adaptive gap; no root needed). The token file
+# and the state directory must be owned by this user (or root) and not writable by group or others, and so must every directory
 # above them unless it is sticky like /tmp: a name in a directory someone else can write can be
 # swapped under us, and so can a whole directory inside a parent someone else can write.
 #
@@ -287,7 +287,8 @@ press_gap() {
 # for up to 5 minutes, so a new score may count one press late. "Could not tell" is not "nothing new":
 # if the read fails, or holds no score time, the gap and the newest score time both stay as they were.
 adapt() {
-  local gap body newest="" note why="" rc=0
+  local LC_ALL=C   # ${#body} must count bytes, like head -c: in UTF-8 it counts characters, and a cut body could pass
+  local gap body newest="" known note why="" rc=0
   gap=$(press_gap)
   # head bounds what is ever held in memory: one byte past the limit is enough to know it is too big,
   # and closing the pipe stops the download.
@@ -303,7 +304,8 @@ adapt() {
     log "adaptive: could not tell from the public leaderboard ($why); the gap stays $(( gap / 60 )) min"
     return 0
   fi
-  if [ "$S_newest" != 0 ] && [ "$newest" -gt "$S_newest" ]; then
+  known=$S_newest; if [ "${#known}" -gt 15 ]; then known=0; fi   # absurdly long: bash can't compare it
+  if [ "$known" != 0 ] && [ "$newest" -gt "$known" ]; then
     S_gap=$(clamp_gap $(( gap / 2 ))); note="new scores"
   else
     S_gap=$(clamp_gap $(( gap + GAP_STEP ))); note="nothing new"

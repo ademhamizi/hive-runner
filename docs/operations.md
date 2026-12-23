@@ -53,8 +53,8 @@ press of "Run workflow" like a message on an unreliable network, borrowing TCP's
   an alert); one a person disabled is left off.
 
 Needs `bash`, `flock`, `env`, `sh`, `cron`, `gh`, `/proc` and coreutils (`date`, `stat`, `timeout`,
-`mktemp`, `realpath`) — all present on any ordinary Linux box. The token file and the state directory
-must be owned by the user whose crontab runs it (or by root) and must not be writable by group or
+`mktemp`, `realpath`), plus `curl` for the adaptive interval — all present on any ordinary Linux box.
+The token file and the state directory must be owned by the user whose crontab runs it (or by root) and must not be writable by group or
 others, and neither may any directory above them unless it is sticky like `/tmp`: anyone who can
 create names in those directories can swap one under the script between the moment it checks a file
 and the moment it opens it, and anyone who can write a parent can swap the whole directory.
