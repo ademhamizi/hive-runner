@@ -67,8 +67,8 @@
 #   HIVE_RUNNER_CALL_TIMEOUT  30    seconds any single GitHub call may take
 #   HIVE_RUNNER_ADAPTIVE      0     1 = adapt the gap between presses to player activity, 5 to 20
 #                                   minutes (AIMD, below). HIVE_RUNNER_INTERVAL is then only the
-#                                   starting gap. Costs one read of the public leaderboard per press,
-#                                   with curl and without the token.
+#                                   starting gap, clamped to those 5 to 20 minutes. Costs one read of
+#                                   the public leaderboard per press, with curl and without the token.
 #
 # USAGE   indexer-cron.sh             one tick (what cron runs)
 #         indexer-cron.sh --dry-run   every check, but no press and no re-enable. It writes no state
@@ -112,6 +112,7 @@ GAP_MIN=300          # 5 minutes: never press more often, however busy
 GAP_MAX=1200         # 20 minutes: when quiet, a new score still shows within 20 minutes
 GAP_STEP=300         # nothing new: add 5 minutes
 BOARD_URL="https://raw.githubusercontent.com/$REPO/main/data/leaderboard.json"   # the file the game shows
+BOARD_MAX=1048576    # read at most 1 MB of it: 6 weeks of 100 rows, all the indexer keeps, is about 0.1 MB
 
 STATE_FILE="$STATE_DIR/state"
 LOG_FILE="$STATE_DIR/indexer.log"
@@ -148,7 +149,7 @@ S_last_success=0       # when an indexer run (ours or GitHub's) last finished su
 S_busy_id=0            # with nothing of ours in flight: the run holding the line busy (0 = the line is free)
 S_busy_since=0         # when the line became busy: the oldest waiting run's creation, at the latest our first sight
 S_busy_checks=0        # checks so far that found the line busy (they back off like failures)
-S_gap=0                # adaptive: seconds from one press to the next (0 = not learnt yet: start at HIVE_RUNNER_INTERVAL)
+S_gap=0                # adaptive: seconds from one press to the next (0 = not learnt yet: start at HIVE_RUNNER_INTERVAL, clamped)
 S_newest=0             # adaptive: the newest score time on the public leaderboard at the last read (0 = none seen)
 KEYS="pending_since pending_id retried srtt_ms rttvar_ms rto next_due check_due press_after late_checks fails alerted last_ack last_success busy_id busy_since busy_checks gap newest"
 
@@ -216,22 +217,30 @@ press_gap() {
 
 # AIMD, borrowed from TCP congestion control and mirrored. TCP halves its window on the urgent signal
 # (a loss) and grows it one step on the calm one. Here the urgent signal is new scores (people are
-# playing and waiting to see them), so the gap halves; nothing new adds 5 minutes. Runs after an ACK.
+# playing and waiting to see them), so the gap halves; nothing new adds 5 minutes. Runs after an ACK,
+# once that ACK is saved: the gap is only advice, so nothing that goes wrong here may cost the ACK.
 # The signal: the newest score time on the public leaderboard, the file the game shows. Nothing the
 # presser already reads carries it (every run commits, because the checkpoint moves), so this is one
 # extra read per press: raw.githubusercontent.com, not the API, without the token. That host caches
-# for up to 5 minutes, so a new score may count one press late. If the read fails, the gap stays.
+# for up to 5 minutes, so a new score may count one press late. "Could not tell" is not "nothing new":
+# if the read fails, or holds no score time, the gap and the newest score time both stay as they were.
 adapt() {
-  local gap body newest note why
+  local gap body newest="" note why="" rc=0
   gap=$(press_gap)
-  if ! body="$(timeout -k 5 "$CALL_TIMEOUT" curl -fsS --max-time "$CALL_TIMEOUT" "$BOARD_URL" 2> "$ERR_FILE")" \
-     || [[ "$body" != *'"contests"'* ]]; then
-    why="$(tr '\n' ' ' < "$ERR_FILE" | cut -c1-120)"; if [ -z "$why" ]; then why="the answer is not a leaderboard"; fi
-    log "adaptive: could not read the public leaderboard ($why); the gap stays $(( gap / 60 )) min"
+  # head bounds what is ever held in memory: one byte past the limit is enough to know it is too big,
+  # and closing the pipe stops the download.
+  body="$(timeout -k 5 "$CALL_TIMEOUT" curl -fsS --max-time "$CALL_TIMEOUT" "$BOARD_URL" 2> "$ERR_FILE" | head -c $(( BOARD_MAX + 1 )))" || rc=$?
+  if [ "${#body}" -gt "$BOARD_MAX" ]; then why="the answer is over $(( BOARD_MAX / 1048576 )) MB"
+  elif [ "$rc" != 0 ]; then why="$(tr '\n' ' ' < "$ERR_FILE" | cut -c1-120)"; why="${why:-no answer within ${CALL_TIMEOUT}s}"
+  elif [[ "$body" != *'"contests"'* ]]; then why="the answer is not a leaderboard"
+  else
+    newest="$(printf '%s' "$body" | grep -o '"ts": *[0-9]*' | tr -dc '0-9\n' | sort -n | tail -n 1 || true)"
+    if ! [[ "$newest" =~ ^[0-9]{1,15}$ ]]; then why="it holds no score time"; fi
+  fi
+  if [ -n "$why" ]; then
+    log "adaptive: could not tell from the public leaderboard ($why); the gap stays $(( gap / 60 )) min"
     return 0
   fi
-  newest="$(printf '%s' "$body" | grep -o '"ts": *[0-9]*' | tr -dc '0-9\n' | sort -n | tail -n 1 || true)"
-  if ! [[ "$newest" =~ ^[0-9]{1,15}$ ]]; then newest=0; fi   # an empty board has no scores yet
   if [ "$S_newest" != 0 ] && [ "$newest" -gt "$S_newest" ]; then
     S_gap=$(clamp_gap $(( gap / 2 ))); note="new scores"
   else
@@ -429,9 +438,10 @@ if [ "$S_pending_since" != 0 ]; then
       if [ "$S_fails" -gt 0 ]; then alert "recovered: run $R_id finished fine after $S_fails failure(s) in a row"
       else alert "recovered: run $R_id finished fine after $(hm "$waited") in flight"; fi
     fi
-    if [ "$ADAPTIVE" = 1 ]; then adapt; S_next_due=$(( S_pending_since + $(press_gap) )); fi
+    pressed_at=$S_pending_since
     S_fails=0; S_alerted=0; S_retried=0; S_pending_since=0; S_pending_id=0; S_last_ack=$NOW
-    save_state
+    save_state   # the ACK is on disk before anything optional runs
+    if [ "$ADAPTIVE" = 1 ]; then adapt; S_next_due=$(( pressed_at + $(press_gap) )); save_state; fi
   else
     S_pending_since=0; S_pending_id=0
     fail "nak: run $R_id ended '$R_conclusion' (https://github.com/$REPO/actions/runs/$R_id)"

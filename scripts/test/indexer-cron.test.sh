@@ -25,7 +25,7 @@ world() {
 # ADAPTIVE, if set, is passed as HIVE_RUNNER_ADAPTIVE)
 tick() {
   local acmd="cat >> '$W/alerts'"; if [ -n "${ALERT_CMD:-}" ]; then acmd="$ALERT_CMD"; fi
-  env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
+  env PATH="$BINPATH" FAKE_GH_DIR="$W" FAKE_TEST_PID="$$" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
       HIVE_RUNNER_STATE_DIR="$W/state" HIVE_RUNNER_CALL_TIMEOUT=2 \
       HIVE_RUNNER_ALERT_CMD="$acmd" ${ADAPTIVE:+"HIVE_RUNNER_ADAPTIVE=$ADAPTIVE"} \
       "$BASH" "$SCRIPT" "$@" > "$W/out" 2> "$W/err"
@@ -407,7 +407,7 @@ world "Adaptive gap: a failed leaderboard read changes nothing else"
 ADAPTIVE=1; board "$NEWEST"; acycle
 echo fail > "$W/board"; acycle
 check "the ACK still counts" has "$W/state/indexer.log" "ack: run 1002 finished in 30s"
-check "the log says the read failed, and why" has "$W/state/indexer.log" "adaptive: could not read the public leaderboard (curl: (22)"
+check "the log says the read failed, and why" has "$W/state/indexer.log" "adaptive: could not tell from the public leaderboard (curl: (22)"
 check "the gap stays where it was (15 min)" is "$GAP" 900
 check "it is not a failure: nothing counted, nobody alerted" is "$(st fails) $(cat "$W/alerts")" "0 "
 echo hang > "$W/board"; acycle
@@ -416,12 +416,50 @@ echo '<html>Too many requests</html>' > "$W/board"; acycle
 check "an answer that is not a leaderboard (an HTML error page) is not read as 'nothing new'" is "$GAP" 900
 check "and the log says so" has "$W/state/indexer.log" "(the answer is not a leaderboard)"
 
+world "Adaptive gap: a leaderboard with no score time is 'could not tell', not 'nothing new'"
+ADAPTIVE=1; board "$NEWEST"; acycle
+check "start: 15 min, and the newest score time is known" is "$GAP $(st newest)" "900 $NEWEST"
+board; acycle; acycle; acycle
+check "three such reads in a row: the gap stays, it does not walk to 20 min" is "$GAP" 900
+check "the newest score time is kept, not reset to 0" is "$(st newest)" "$NEWEST"
+check "and the log says why" has "$W/state/indexer.log" "(it holds no score time); the gap stays 15 min"
+busy_cycle
+check "so the next read that shows a new score still halves the gap: 15 → 7.5 min" is "$GAP" 450
+
+world "Adaptive gap: an oversized answer is cut off, never held in memory"
+ADAPTIVE=1; board "$NEWEST"; acycle
+echo big > "$W/board"; acycle
+check "3 MB: refused, although it holds a new score; the gap stays" is "$GAP $(st newest)" "900 $NEWEST"
+check "the ACK still counts" has "$W/state/indexer.log" "ack: run 1002 finished in 30s"
+check "and the log says why" has "$W/state/indexer.log" "(the answer is over 1 MB)"
+
+world "Adaptive gap: if the script dies while adapting, the ACK is already saved"
+ADAPTIVE=1; board "$NEWEST"; acycle; due=$T
+tick; id=$(st pending_id); finish "$id" 30 success; later 70; echo die > "$W/board"; tick
+check "killed in the middle of the read" is "$RC" 137
+check "but nothing is in flight any more, and the ACK time is on record" is "$(st pending_since) $(st last_ack)" "0 $T"
+check "the next press keeps the gap it had (15 min)" is "$(( $(st next_due) - due ))" 900
+T=$(st next_due); tick
+check "and it goes out: a crash here cannot wedge the presser" is "$(presses)" 3
+
+world "Adaptive gap: the starting gap is HIVE_RUNNER_INTERVAL, clamped to 5 to 20 min"
+got=""
+for v in 120 600 1800; do
+  : > "$W/runs.tsv"; rm -rf "$W/state"; ADAPTIVE=1; export HIVE_RUNNER_INTERVAL=$v; tick; unset HIVE_RUNNER_INTERVAL
+  got="$got $v:$(( $(st next_due) - T ))"
+done
+check "2 min → 5, 10 min → 10, 30 min → 20" is "$got" " 120:300 600:600 1800:1200"
+
 world "Adaptive gap: it moves only the next press; the backoff keeps its own limit"
 ADAPTIVE=1; board "$NEWEST"; acycle; busy_cycle; busy_cycle
 check "at the 5-minute floor" is "$GAP" 300
 echo 'fail:HTTP 502: Bad Gateway' > "$W/dispatch"; waits=""
 for i in 1 2 3 4; do tick; waits="$waits $(( $(st next_due) - T ))"; T=$(st next_due); done
 check "failed presses still back off 2, 4, 8, then 10 min (HIVE_RUNNER_INTERVAL), not the adaptive 5" is "$waits" " 120 240 480 600"
+
+echo
+refused="$(cat "${WORLDS[@]/%//refused}" 2>/dev/null || true)"   # fake-curl refuses any call but the right one
+check "every leaderboard read used the right address and flags" is "$refused" ""
 
 echo
 echo "$PASSED passed, $FAILED failed"

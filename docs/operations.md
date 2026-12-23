@@ -81,21 +81,23 @@ activity sets the gap instead. It is AIMD from TCP congestion control, mirrored:
   value can move the gap outside them.
 - **It moves only the next press.** The timeout, the ACK matching, the stuck alert and the backoff are
   unchanged: a failed press still backs off 2, 4, 8, then `HIVE_RUNNER_INTERVAL` minutes.
-- It starts at `HIVE_RUNNER_INTERVAL`. From the ceiling, a burst reaches the floor in 2 presses
+- It starts at `HIVE_RUNNER_INTERVAL`, clamped to 5 to 20 minutes. From the ceiling, a burst reaches the floor in 2 presses
   (20, 10, 5); a quiet spell climbs back 5 minutes a press.
 
 **The signal, and what it costs.** Nothing the presser already reads says whether scores arrived: every
 run commits, because the checkpoint (`lastBlock`) moves even when nothing was found. So after each ACK it
 reads the public `data/leaderboard.json`, the file the game shows, and compares its newest score time with
 the one it saw last. That is one request per press, never per tick: raw.githubusercontent.com, not the
-API, without the token, about 0.3 KB today. It needs `curl`. Two limits: only a player's new best changes
+API, without the token, about 0.3 KB today. It reads at most 1 MB (6 weeks of 100 rows, all the indexer
+keeps, is about 0.1 MB); anything bigger is refused. It needs `curl`. Two limits: only a player's new best changes
 the leaderboard, and that host caches for up to 5 minutes, so a new score can count one press late.
 
 **State and restarts.** Two values in the state file. `gap` is the seconds from one press to the next
 (0 = not learnt yet, start at `HIVE_RUNNER_INTERVAL`); `newest` is the newest score time at the last read.
 A missing or garbled `gap` restarts at `HIVE_RUNNER_INTERVAL`, and an out-of-range one is clamped. A
 missing `newest` costs at most one halving: the next read counts as nothing new and learns it again. If a
-read fails, the gap stays where it was; the log says so, and it is not a failure. Switched off, the next
+read fails, or the leaderboard holds no score time, both values stay as they were; the log says so, and it is
+not a failure. The ACK is saved before the read, so nothing that goes wrong here can cost it. Switched off, the next
 press goes back to `HIVE_RUNNER_INTERVAL` (the two values stay in the file, unused). `--status` shows the gap.
 
 **What to expect.** A simulation over 200 weeks, with the rule as built and the real time each run took
