@@ -161,7 +161,7 @@ scheduled GitHub Action that commits a JSON file the client reads.
 2. **Index** — `.github/workflows/indexer.yml` runs `indexer/index.mjs` every ~15 min: it streams new
    blocks (`block_api.get_block_range`), extracts `hive-runner` score ops, buckets each into the contest
    week of its **block timestamp** (tamper-resistant — a spoofed `contest` field can't move a score), keeps
-   each account's **best per week**, and commits `data/leaderboard.json` + `indexer/state.json`.
+   each account's **best per week** and **best ever** (the all-time board), and commits `data/leaderboard.json` + `indexer/state.json`.
 3. **Read** — the client fetches `data/leaderboard.json` via the raw GitHub URL (CORS-enabled, ~5-min
    cache) and renders the standings. Indexer commits use `[skip ci]` and `deploy.yml` ignores `data/**`,
    so leaderboard updates never trigger a site redeploy.
@@ -200,7 +200,7 @@ src/
   contest.ts              contest config + ISO-week/countdown helpers
 indexer/
   index.mjs               block-streaming score indexer (runs in CI)
-  state.json              checkpoint + best-score-per-week map (committed by CI)
+  state.json              checkpoint + best score per week and all time (committed by CI)
 data/leaderboard.json     public standings (committed by CI, fetched by the client)
 public/                   static files copied as-is into the site (og-image.png, favicons)
 .github/workflows/

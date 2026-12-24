@@ -167,10 +167,19 @@ that account's key, so whoever owns the account runs that part.
 - **"state.json is unreadable / has an unexpected shape"**: the checkpoint is corrupt. The run stops on
   purpose so it cannot publish an empty leaderboard over the real one. Restore `indexer/state.json`
   from git history and re-run.
+- **"state.json has no all-time bests"**: `allTime` is gone from the checkpoint but the public file still
+  shows it. The weeks cannot rebuild it, because only the last 6 are kept. Restore the newest
+  `indexer/state.json` that has an `allTime` and re-run; the indexer rescans from that checkpoint.
 - **"short batch"** in the log: a node was behind the one that reported the head block. The run
   checkpoints only the blocks it received and the next run resumes from there. No action needed.
 - **Push failed after 3 attempts**: `main` kept moving during the run. The next run rescans the same
   blocks (scanning is idempotent), so nothing is lost.
+
+## Removing a score
+
+A week's scores drop out after 6 weeks, but an all-time best stays for good. To remove a
+score, delete the account's entry from its week and from `allTime`, in both `indexer/state.json` and
+`data/leaderboard.json`, and commit. The next run keeps it out.
 
 ## Before paying prizes
 

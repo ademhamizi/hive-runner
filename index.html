@@ -197,6 +197,9 @@
       #contest.open #contest-caret { transform: rotate(90deg); }
       #contest-body { display: none; padding: 0 10px 10px; }
       #contest.open #contest-body { display: block; }
+      #contest-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+      #contest-tabs .wtab { padding: 6px 14px; }
+      #contest-tabs .wtab.active { background: #3a3012; color: #ffe9a8; border-color: #6a5a1a; }
       #contest-prize { color: #b6b6c8; margin: 0 0 6px; }
       #contest-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; max-height: 190px; overflow-y: auto; }
       .lb-row { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 7px; background: #1b1b28; }
@@ -207,7 +210,7 @@
       .lb-name { flex: 1; color: #e8e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .lb-score { font-weight: 800; color: #8dff9e; }
       #contest-note { color: #8a8aa0; margin-top: 7px; }
-      #contest-empty { color: #8a8aa0; padding: 6px 2px; }
+      #contest-empty, #alltime-empty { color: #8a8aa0; padding: 6px 2px; }
       /* daily quests — collapsible, mirrors the contest card */
       #quests { width: min(460px, 94vw); background: #14141f; border: 1px solid #262633; border-radius: 10px; font-size: 12px; }
       #quests .contest-head b { color: #9fe6b0; }
@@ -325,9 +328,14 @@
           <span id="contest-caret">▸</span>
         </div>
         <div id="contest-body">
+          <div id="contest-tabs" role="group" aria-label="Leaderboard period">
+            <button id="board-week" class="wtab active" aria-pressed="true">This week</button>
+            <button id="board-all" class="wtab" aria-pressed="false">All time</button>
+          </div>
           <p id="contest-prize"></p>
           <ol id="contest-list"></ol>
           <div id="contest-empty">No scores yet this week — be the first! Play, then <b>Post score</b> to enter.</div>
+          <div id="alltime-empty" style="display:none">No all-time scores to show yet.</div>
           <div id="contest-note"></div>
         </div>
       </div>

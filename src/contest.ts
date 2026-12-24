@@ -3,13 +3,14 @@
 // How it works end to end:
 //   1. A player's run is posted on-chain as a `hive-runner` custom_json (see HiveAuth.postScore).
 //   2. A scheduled GitHub Action (indexer/index.mjs) streams the chain, buckets each score into
-//      the contest week of its BLOCK timestamp (tamper-resistant), keeps each account's best, and
-//      commits data/leaderboard.json.
+//      the contest week of its BLOCK timestamp (tamper-resistant), keeps each account's best of
+//      the week and best ever, and commits data/leaderboard.json.
 //   3. This client fetches that file (raw GitHub URL, CORS-enabled) and renders the standings.
 //   4. Prizes are paid MANUALLY each week to the top scorers (no smart contract).
 
 export const CONTEST = {
   prizeText: "🏆 Weekly prize pot — top 3 scorers, paid out manually each week.",
+  allTimeText: "Each player's best run ever. Prizes are for the weekly contest only.",
   topN: 10,
   // The indexer commits here; raw.githubusercontent serves it with CORS + a 5-min CDN cache.
   dataUrl: "https://raw.githubusercontent.com/hdev-core/hive-runner/main/data/leaderboard.json",
@@ -20,6 +21,7 @@ export interface LeaderboardFile {
   updated: number;                         // ms epoch of the last indexer run
   current: string;                         // contest week id the indexer considers "now"
   contests: Record<string, LeaderRow[]>;   // weekId -> rows sorted by score desc
+  allTime?: LeaderRow[];                   // best run ever per account, same order (absent in older files)
 }
 
 // ISO-week id in UTC, e.g. "2026-W27". Contests run Monday 00:00 → Sunday 24:00 UTC.

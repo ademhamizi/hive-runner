@@ -11,7 +11,7 @@ import { PostFeed, type HivePost } from "./hive/PostFeed.ts";
 import { getGhosts, getCommunities, getCommunityRacers } from "./hive/HiveSocial.ts";
 import { postScore, login, hasKeychain } from "./hive/HiveAuth.ts";
 import { getEnergyInputs } from "./hive/HiveEnergy.ts";
-import { CONTEST, weekId, msUntilWeekEnd, formatCountdown, type LeaderboardFile } from "./contest.ts";
+import { CONTEST, weekId, msUntilWeekEnd, formatCountdown, type LeaderboardFile, type LeaderRow } from "./contest.ts";
 import { markPlayed, recordRun, getStreak, getQuests, getDailyBonusLives } from "./daily.ts";
 import { resolveCosmetics, applyRun, getLevelInfo, ownedIds, getEquipped, equip, getMilestones } from "./cosmetics/progression.ts";
 import { byType, byId, unlockLabel, perkLabel, TYPES, type CosmeticType } from "./cosmetics/catalog.ts";
@@ -89,19 +89,26 @@ const hiveStatus = $("hive-status");
 const teamRow = $("team-row");
 const toast = $("toast");
 
-// --- weekly sponsored contest: leaderboard card (read-only, fed by the indexer) --------
+// --- weekly sponsored contest + all-time board: leaderboard card (read-only, fed by the indexer) ---
 const contestEl = $("contest");
 const contestWeekEl = $("contest-week");
 const contestCountEl = $("contest-count");
 const contestPrizeEl = $("contest-prize");
 const contestListEl = $("contest-list") as HTMLOListElement;
 const contestEmptyEl = $("contest-empty");
+const allTimeEmptyEl = $("alltime-empty");
 const contestNote = $("contest-note");
 let leaderboard: LeaderboardFile | null = null;
 
 const openContest = () => contestEl.classList.add("open");
 $("contest-toggle").addEventListener("click", () => contestEl.classList.toggle("open"));
 contestPrizeEl.textContent = CONTEST.prizeText;
+
+let boardTab: "week" | "all" = "week";
+const boardTabs = { week: $("board-week"), all: $("board-all") };
+function showBoard(tab: typeof boardTab) { boardTab = tab; renderContest(); }
+boardTabs.week.addEventListener("click", () => showBoard("week"));
+boardTabs.all.addEventListener("click", () => showBoard("all"));
 
 // A score this browser posted that the indexer hasn't published yet (shown as a "pending" row).
 interface PendingPost { account: string; score: number; week: string; at: number; }
@@ -117,12 +124,14 @@ function getPendingPost(): PendingPost | null {
 function cleanBoard(raw: unknown): LeaderboardFile | null {
   const c = (raw as LeaderboardFile | null)?.contests;
   if (!c || typeof c !== "object") return null;
+  const isRow = (r: LeaderRow | null) => !!r && isAccountName(r.account) && typeof r.score === "number" && Number.isFinite(r.score);
   const contests: LeaderboardFile["contests"] = {};
   for (const [week, rows] of Object.entries(c)) {
     if (!Array.isArray(rows)) continue;
-    contests[week] = rows.filter((r) => r && isAccountName(r.account) && typeof r.score === "number" && Number.isFinite(r.score));
+    contests[week] = rows.filter(isRow);
   }
-  return { ...(raw as LeaderboardFile), contests };
+  const all = (raw as LeaderboardFile).allTime;
+  return { ...(raw as LeaderboardFile), contests, allTime: Array.isArray(all) ? all.filter(isRow) : [] };
 }
 
 async function loadLeaderboard() {
@@ -148,15 +157,27 @@ function boardRow(rank: string, account: string, score: number, extraClass = "")
 function renderContest() {
   const week = weekId();
   contestWeekEl.textContent = "· " + week;
-  const rows = leaderboard?.contests?.[week] ?? [];
+  const weekRows = leaderboard?.contests?.[week] ?? [];
   // our own posted score, until the indexer publishes a row at least that good
   let pending = getPendingPost();
-  if (pending && (pending.week !== week || rows.some((r) => r.account === pending!.account && r.score >= pending!.score))) {
+  const published = (rows: LeaderRow[]) => rows.some((r) => r.account === pending!.account && r.score >= pending!.score);
+  if (pending && (pending.week !== week || published(weekRows))) {
     localStorage.removeItem(PENDING_KEY);
     pending = null;
   }
+  const all = boardTab === "all";
+  const rows = all ? leaderboard?.allTime ?? [] : weekRows;
+  if (all && pending && published(rows)) pending = null; // good for this week, but not a new all-time best
+  for (const [tab, btn] of Object.entries(boardTabs)) {
+    btn.classList.toggle("active", tab === boardTab);
+    btn.setAttribute("aria-pressed", String(tab === boardTab));
+  }
+  contestPrizeEl.textContent = all ? CONTEST.allTimeText : CONTEST.prizeText;
+  contestNote.textContent = "";
   contestListEl.replaceChildren();
-  contestEmptyEl.style.display = rows.length || pending ? "none" : "block";
+  const empty = !rows.length && !pending;
+  contestEmptyEl.style.display = empty && !all ? "block" : "none";
+  allTimeEmptyEl.style.display = empty && all ? "block" : "none";
   if (pending) contestListEl.appendChild(boardRow("⏳", pending.account, pending.score, " pending"));
   rows.slice(0, CONTEST.topN).forEach((r, i) => {
     const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : String(i + 1);
@@ -167,9 +188,15 @@ function renderContest() {
   } else if (hiveAccount && rows.length) {
     // if the player is logged in but off the visible top-N, show their standing
     const idx = rows.findIndex((r) => r.account === hiveAccount);
-    contestNote.textContent = idx >= 0
-      ? `You're #${idx + 1} of ${rows.length} this week — best ${rows[idx].score.toLocaleString()}.`
-      : "You're not on this week's board yet — post a score to enter.";
+    if (all) {
+      contestNote.textContent = idx >= 0
+        ? `You're #${idx + 1} all time — best ${rows[idx].score.toLocaleString()}.`
+        : "You're not on the all-time board yet.";
+    } else {
+      contestNote.textContent = idx >= 0
+        ? `You're #${idx + 1} of ${rows.length} this week — best ${rows[idx].score.toLocaleString()}.`
+        : "You're not on this week's board yet — post a score to enter.";
+    }
   }
 }
 
@@ -564,7 +591,7 @@ postScoreBtn.addEventListener("click", async () => {
     localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
     if (finishedRun === run) finishedRun = null; // posted — nothing left to post until the next run ends
     openContest();
-    renderContest();
+    showBoard("week"); // the score was entered in this week's contest: show it there
   }
   updatePostBtn();
 });

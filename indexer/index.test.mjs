@@ -1,7 +1,10 @@
 // Tests for the indexer's pure functions. Run with `npm test` (node --test, no dependencies).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkScore, plausibleScore, processBlocks, finalize, blockNumFromId, minTimeForLevel, weekIdFromDate } from "./index.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkScore, plausibleScore, processBlocks, finalize, loadState, blockNumFromId, minTimeForLevel, weekIdFromDate } from "./index.mjs";
 
 const T0 = 1_790_000_000;              // block time of the post, seconds
 const N0 = 110_000_000;                // block number of the post
@@ -101,6 +104,120 @@ test("an account named like an Object.prototype key is recorded", () => {
   assert.equal(processBlocks(state, [block(N0, T0, [scoreOp("constructor", legit)])]), 1);
   const out = finalize(state, N0, false);
   assert.equal(out.contests[weekIdFromDate(new Date(T0 * 1000))][0].account, "constructor");
+});
+
+// --- all-time board ---------------------------------------------------------
+const WEEK_S = 7 * 86400;
+const weekAt = (i) => weekIdFromDate(new Date((T0 + i * WEEK_S) * 1000));
+// `account` posts a legitimate run `i` weeks after T0 (`later` = blocks after the first one of that week)
+const post = (i, account, score, later = 0) => {
+  const n = N0 + i * (WEEK_S / 3) + later;
+  return block(n, T0 + i * WEEK_S + later * 3, [scoreOp(account, { ...legit, score, startBlock: n - 40 })]);
+};
+const allTime = (state) => finalize(state, N0, false).allTime;
+
+test("all-time: keeps each account's best run across weeks", () => {
+  const state = fresh();
+  processBlocks(state, [post(0, "alice", 3200), post(0, "bob", 1000), post(1, "alice", 2000), post(1, "bob", 2500)]);
+  const at = (i) => T0 + i * WEEK_S;
+  assert.deepEqual(allTime(state), [
+    { account: "alice", score: 3200, game: "", ts: at(0), level: 4, durationMs: 90_000 }, // a worse later week changes nothing
+    { account: "bob", score: 2500, game: "", ts: at(1), level: 4, durationMs: 90_000 },   // a better one replaces it
+  ]);
+  assert.equal(state.weeks[weekAt(1)].alice.score, 2000); // the weekly boards are separate
+});
+
+test("all-time: a best outlives its week", () => {
+  const state = fresh();
+  for (let i = 0; i < 8; i++) {
+    processBlocks(state, [post(i, `player${i}`, 3000 - i)]);
+    finalize(state, N0, false);
+  }
+  const out = finalize(state, N0, false);
+  assert.deepEqual(Object.keys(out.contests).sort(), [2, 3, 4, 5, 6, 7].map(weekAt));
+  assert.deepEqual(out.allTime.map((r) => r.account), [0, 1, 2, 3, 4, 5, 6, 7].map((i) => `player${i}`));
+});
+
+test("all-time: a checkpoint from before the board starts from the weeks it has", () => {
+  const state = fresh();
+  for (let i = 0; i < 6; i++) processBlocks(state, [post(i, "alice", 2000 + (i === 0 ? 900 : i)), post(i, `player${i}`, 1000)]);
+  delete state.allTime;
+  // the first run after the update also brings a 7th week, which pushes week 0 out
+  processBlocks(state, [post(6, "alice", 1500)]);
+  const out = finalize(state, N0, false);
+  assert.equal(out.contests[weekAt(0)], undefined);
+  assert.deepEqual([out.allTime[0].account, out.allTime[0].score, out.allTime[0].ts], ["alice", 2900, T0]);
+  assert.equal(out.allTime.length, 7);
+  // and with no new score at all: seeded before the 7th week pushes week 0 out
+  const quiet = fresh();
+  processBlocks(quiet, [post(0, "alice", 3200), ...[1, 2, 3, 4, 5, 6].map((i) => post(i, "bob", 1000))]);
+  delete quiet.allTime;
+  assert.deepEqual(allTime(quiet).map((r) => [r.account, r.score]), [["alice", 3200], ["bob", 1000]]);
+});
+
+test("all-time: best first, the earlier run wins a tie, 100 rows at most", () => {
+  const state = fresh();
+  processBlocks(state, [post(0, "late", 3000, 500), post(0, "early", 3000), post(0, "top", 3100, 900)]);
+  processBlocks(state, [post(1, "early", 3000)]); // the same score again keeps the first date
+  assert.deepEqual(allTime(state).map((r) => [r.account, r.ts]), [["top", T0 + 2700], ["early", T0], ["late", T0 + 1500]]);
+  processBlocks(state, Array.from({ length: 120 }, (_, i) => post(2, `p${i}`, 100 + i, i)));
+  const rows = allTime(state);
+  assert.equal(rows.length, 100);
+  assert.equal(rows[99].score, 100 + 120 - 97); // the lowest ones are cut
+  assert.equal(Object.keys(state.allTime).length, 123); // but stay in the checkpoint
+});
+
+test("all-time: a rejected score doesn't get in", () => {
+  const state = fresh();
+  processBlocks(state, [post(0, "alice", 3200), post(1, "alice", 499_999), post(1, "eve", 9_999_999)]);
+  assert.deepEqual(allTime(state).map((r) => [r.account, r.score]), [["alice", 3200]]);
+});
+
+test("all-time: scanning the same blocks twice changes nothing", () => {
+  const blocks = [post(0, "alice", 3200), post(0, "constructor", 900), post(1, "alice", 2000)];
+  const state = fresh();
+  processBlocks(state, blocks);
+  const once = allTime(state);
+  state.lastRun = {};
+  processBlocks(state, blocks);
+  assert.deepEqual(allTime(state), once);
+  assert.equal(once.length, 2);
+});
+
+test("a bad checkpoint stops the run instead of replacing the standings", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "indexer-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const statePath = join(dir, "state.json"), outPath = join(dir, "leaderboard.json");
+  const load = (state, out) => {
+    for (const [path, v] of [[statePath, state], [outPath, out]]) {
+      rmSync(path, { force: true });
+      if (v !== undefined) writeFileSync(path, typeof v === "string" ? v : JSON.stringify(v));
+    }
+    return loadState(statePath, outPath);
+  };
+  const row = { account: "alice", score: 3200, game: "", ts: T0, level: 4, durationMs: 90_000 };
+  const { account, ...entry } = row;
+  const weeks = { [weekAt(0)]: { alice: entry } };
+  const good = { lastBlock: N0, weeks, allTime: { alice: entry }, lastRun: {} };
+  const before = { updated: 1, current: weekAt(0), contests: { [weekAt(0)]: [row] } }; // published before this board existed
+  const published = { ...before, allTime: [row] };
+
+  // fine: a normal run, the first run after the update, a brand-new repo, a board nobody is on yet
+  assert.deepEqual(load(good, published), good);
+  assert.deepEqual(load({ lastBlock: N0, weeks }, before).weeks, weeks);
+  assert.equal(load(undefined, undefined).lastBlock, 0);
+  assert.equal(load({ lastBlock: N0, weeks: {}, allTime: {} }, { ...before, contests: {}, allTime: [] }).lastBlock, N0);
+
+  // unreadable or misshapen
+  assert.throws(() => load("{oops", published), /unreadable/);
+  assert.throws(() => load({ lastBlock: N0 }, published), /unexpected shape/);
+  for (const bad of [null, [], "x", 7]) assert.throws(() => load({ ...good, allTime: bad }, published), /unexpected allTime/);
+  // the bests are gone while the public file still shows some
+  const lost = /no all-time bests/;
+  assert.throws(() => load(undefined, published), lost);                        // checkpoint deleted
+  assert.throws(() => load({ lastBlock: N0, weeks }, published), lost);         // restored from before the board
+  assert.throws(() => load({ ...good, allTime: {} }, published), lost);         // emptied
+  assert.throws(() => load({ lastBlock: N0, weeks }, "{oops"), /can't tell/);   // no way to know
 });
 
 test("helpers", () => {

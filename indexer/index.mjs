@@ -2,9 +2,9 @@
 //
 // Streams new Hive blocks since the last checkpoint, extracts `hive-runner` score
 // custom_jsons, buckets each into the contest week of its BLOCK timestamp (so a
-// player can't backdate/forward-date a score), keeps each account's best per week,
-// and writes:
-//   - indexer/state.json      (checkpoint + full best-score map, committed)
+// player can't backdate/forward-date a score), keeps each account's best per week
+// and best ever, and writes:
+//   - indexer/state.json      (checkpoint + full best-score maps, committed)
 //   - data/leaderboard.json   (public standings, served to the client via raw GitHub)
 //
 // No npm deps: uses Node 20+ global fetch. Idempotent and resumable.
@@ -23,6 +23,7 @@ const BATCH = 1000;              // blocks per get_block_range call
 const MAX_BLOCKS_PER_RUN = 40000; // catch-up cap (~33h of chain) so a run stays bounded
 const KEEP_WEEKS = 6;           // how many recent contest weeks to retain
 const TOP_PER_WEEK = 100;       // rows per week in the public file
+const TOP_ALL_TIME = 100;       // rows of the all-time board in the public file
 const RPC_TIMEOUT_MS = 90_000;  // a 1000-block batch is ~15 MB and can take 15–35 s
 
 const STATE_PATH = "indexer/state.json";
@@ -141,8 +142,25 @@ export function checkScore(payload, ctx) {
 
 export const plausibleScore = (payload, ctx) => checkScore(payload, ctx).ok;
 
-function loadState(path) {
-  if (!existsSync(path)) return { lastBlock: 0, weeks: {}, lastRun: {} };
+export function loadState(path, publishedPath) {
+  const s = existsSync(path) ? readState(path) : { lastBlock: 0, weeks: {}, lastRun: {} };
+  // A checkpoint with no all-time bests is normal only until the board is first published. After
+  // that it means they were lost (a deleted file, or one restored from before the board existed),
+  // and the weeks alone can't rebuild them: weeks are pruned.
+  if (!Object.keys(s.allTime ?? {}).length && publishedAllTime(publishedPath) > 0) {
+    throw new Error(`${path} has no all-time bests but ${publishedPath} does — refusing to overwrite standings`);
+  }
+  return s;
+}
+
+// How many all-time rows the public file shows right now.
+function publishedAllTime(path) {
+  if (!path || !existsSync(path)) return 0;
+  try { return JSON.parse(readFileSync(path, "utf8"))?.allTime?.length ?? 0; }
+  catch (e) { throw new Error(`${path} is unreadable (${e.message}) — can't tell if all-time bests were lost`); }
+}
+
+function readState(path) {
   // An unreadable checkpoint must stop the run. Falling back to an empty state here would
   // rescan from "an hour ago" and publish an empty leaderboard over the real one.
   let s;
@@ -150,6 +168,9 @@ function loadState(path) {
   catch (e) { throw new Error(`${path} is unreadable (${e.message}) — refusing to overwrite standings`); }
   if (!s || typeof s !== "object" || typeof s.weeks !== "object" || s.weeks === null || !Number.isFinite(s.lastBlock)) {
     throw new Error(`${path} has an unexpected shape — refusing to overwrite standings`);
+  }
+  if (s.allTime !== undefined && (typeof s.allTime !== "object" || s.allTime === null || Array.isArray(s.allTime))) {
+    throw new Error(`${path} has an unexpected allTime — refusing to overwrite standings`);
   }
   s.lastRun ||= {};
   return s;
@@ -164,13 +185,31 @@ function saveJson(path, obj) {
 // Own-property lookup: an account named "constructor" must not resolve to Object.prototype.
 const own = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined);
 
+// Keep an account's best entry on a board. On a tie the earlier run stays.
+function keepBest(board, account, entry) {
+  const cur = own(board, account);
+  if (!cur || entry.score > cur.score) board[account] = entry;
+}
+
+// state.allTime[account] = the account's best run ever, same fields as a week's entry. It is never
+// pruned. A checkpoint from before this board has none, so it starts from the weeks still kept.
+function allTimeOf(state) {
+  if (!state.allTime) {
+    state.allTime = {};
+    for (const week of Object.keys(state.weeks).sort()) {
+      for (const [account, entry] of Object.entries(state.weeks[week])) keepBest(state.allTime, account, entry);
+    }
+  }
+  return state.allTime;
+}
+
 // state.weeks[week][account] = { score, game, ts, level, durationMs }  (ts = block time, seconds)
 // level/durationMs are retained for the manual pre-payout review of top scorers.
 export function recordScore(state, week, account, score, game, ts, level = 0, durationMs = 0) {
   if (!Object.hasOwn(state.weeks, week)) state.weeks[week] = {};
-  const w = state.weeks[week];
-  const cur = own(w, account);
-  if (!cur || score > cur.score) w[account] = { score, game, ts, level, durationMs };
+  const entry = { score, game, ts, level, durationMs };
+  keepBest(state.weeks[week], account, entry);
+  keepBest(allTimeOf(state), account, entry);
 }
 
 // Process a batch of blocks (as returned by block_api.get_block_range) into `state`.
@@ -213,7 +252,7 @@ export function processBlocks(state, blocks) {
 }
 
 async function main() {
-  const state = loadState(STATE_PATH);
+  const state = loadState(STATE_PATH, OUT_PATH);
   const head = (await rpc("condenser_api.get_dynamic_global_properties", [])).head_block_number;
   if (!head) throw new Error("no head block");
 
@@ -240,7 +279,16 @@ async function main() {
   finalize(state, head);
 }
 
+// Public rows of a board: best score first, and on a tie whoever got there first.
+function topRows(board, max) {
+  return Object.entries(board)
+    .map(([account, v]) => ({ account, score: v.score, game: v.game, ts: v.ts, level: v.level ?? 0, durationMs: v.durationMs ?? 0 }))
+    .sort((a, b) => b.score - a.score || a.ts - b.ts)
+    .slice(0, max);
+}
+
 export function finalize(state, head, write = true) {
+  const allTime = allTimeOf(state); // before pruning: a week about to go may hold someone's best
   // prune old weeks
   const weeks = Object.keys(state.weeks).sort();
   while (weeks.length > KEEP_WEEKS) delete state.weeks[weeks.shift()];
@@ -250,18 +298,13 @@ export function finalize(state, head, write = true) {
 
   // build the public standings file
   const contests = {};
-  for (const [week, accounts] of Object.entries(state.weeks)) {
-    contests[week] = Object.entries(accounts)
-      .map(([account, v]) => ({ account, score: v.score, game: v.game, ts: v.ts, level: v.level ?? 0, durationMs: v.durationMs ?? 0 }))
-      .sort((a, b) => b.score - a.score || a.ts - b.ts)
-      .slice(0, TOP_PER_WEEK);
-  }
-  const out = { updated: Date.now(), current: weekIdFromDate(new Date()), contests };
+  for (const [week, accounts] of Object.entries(state.weeks)) contests[week] = topRows(accounts, TOP_PER_WEEK);
+  const out = { updated: Date.now(), current: weekIdFromDate(new Date()), contests, allTime: topRows(allTime, TOP_ALL_TIME) };
 
   if (write) {
     saveJson(STATE_PATH, state);
     saveJson(OUT_PATH, out);
-    console.log(`wrote ${OUT_PATH} · current ${out.current} · ${Object.keys(contests).length} week(s) · headBlock ${head}`);
+    console.log(`wrote ${OUT_PATH} · current ${out.current} · ${Object.keys(contests).length} week(s) · ${out.allTime.length} all-time · headBlock ${head}`);
   }
   return out;
 }
