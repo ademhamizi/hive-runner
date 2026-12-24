@@ -304,6 +304,7 @@ let achAccount = "";        // whose achievements are shown ("" = a guest)
 let achViews: AchievementView[] = evaluate(factsFor(""));
 let achNoteText = "Sign in with your Hive account to count your posted scores too. Ranked runs in this browser count already.";
 let achToastTimer = 0;
+let achRead = 0;            // the newest chain read: an older one that answers late is dropped
 achToggle.addEventListener("click", () => {
   achToggle.setAttribute("aria-expanded", String(achEl.classList.toggle("open")));
 });
@@ -312,7 +313,9 @@ function renderAchievements() {
   achCount.textContent = `${achViews.filter((v) => v.unlocked).length}/${achViews.length}`;
   achList.replaceChildren(...achViews.map((v) => {
     const li = el("li", `ach ${v.unlocked ? "unlocked" : "locked"}`);
-    const num = v.unlocked ? "✓" : `${v.progress.toLocaleString()}/${v.target.toLocaleString()}${v.unit ? " " + v.unit : ""}`;
+    const num = v.unlocked ? "✓"
+      : v.unknown ? (achAccount ? "not read from Hive yet" : "sign in and post a score")
+      : `${v.progress.toLocaleString()}/${v.target.toLocaleString()}${v.unit ? " " + v.unit : ""}`;
     const text = el("span", "atext");
     text.append(el("span", "atitle", v.title), el("span", "adesc", ` · ${v.description}`));
     const bar = el("span", "abar");
@@ -321,6 +324,7 @@ function renderAchievements() {
     bar.setAttribute("aria-valuemin", "0");
     bar.setAttribute("aria-valuemax", String(v.target));
     bar.setAttribute("aria-valuenow", String(v.progress));
+    bar.setAttribute("aria-valuetext", v.unlocked ? "unlocked" : num);
     const fill = el("span", "afill");
     fill.style.width = `${Math.round((v.progress / v.target) * 100)}%`;
     bar.append(fill);
@@ -350,17 +354,18 @@ function refreshAchievements(announce: boolean) {
 // replaces it. A first load stays quiet (no toasts for badges earned earlier or on another device).
 async function loadChainAchievements(account: string, announce: boolean) {
   achAccount = account;
+  const read = ++achRead;
   achNoteText = "Reading your posted scores from Hive…";
   refreshAchievements(false);
   try {
-    const { runs, complete } = await fetchChainRuns(account);
-    if (achAccount !== account) return; // signed out or switched meanwhile
+    const { runs, since } = await fetchChainRuns(account);
+    if (read !== achRead) return; // switched account, or a newer read started, meanwhile
     cacheChainRuns(account, runs);
     const here = factsFor(account).local.length;
-    achNoteText = `From your ${runs.length} posted ${runs.length === 1 ? "score" : "scores"} on Hive and ${here} ranked ${here === 1 ? "run" : "runs"} in this browser${complete ? "" : " (your oldest history was not read)"}.`;
+    achNoteText = `From your ${runs.length} posted ${runs.length === 1 ? "score" : "scores"} on Hive and ${here} ranked ${here === 1 ? "run" : "runs"} in this browser.${since === undefined ? "" : ` This account is very active, so only scores since ${new Date(since * 1000).toLocaleDateString()} were read.`}`;
     refreshAchievements(announce);
   } catch {
-    if (achAccount !== account) return;
+    if (read !== achRead) return;
     achNoteText = "Couldn't read your posted scores from Hive just now, so this shows your last read and this browser's runs.";
     renderAchievements();
   }
@@ -806,8 +811,10 @@ function onState(s: EngineState) {
     renderWardrobe();
     // achievements count ranked runs only: the same rules as the contest (no trail perks)
     if (runStart?.ranked) {
-      addLocalRun(runStart.account, { score: s.score, level: s.level, durationMs: s.elapsed, postCoins: postCoinsThisRun, ts: Math.floor(Date.now() / 1000) });
-      if (runStart.account === achAccount) refreshAchievements(true);
+      const { account } = runStart;
+      const run = { score: s.score, level: s.level, durationMs: s.elapsed, postCoins: postCoinsThisRun, ts: Math.floor(Date.now() / 1000) };
+      // not in the frame the player dies in: with thousands of runs kept, this takes several ms
+      setTimeout(() => { addLocalRun(account, run); if (account === achAccount) refreshAchievements(true); });
     }
     setOverlay("playagain");
     updatePauseBtn();

@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test indexer/index.test.mjs && node --test --experimental-strip-types src/achievements/achievements.test.ts"
+    "test": "node --test indexer/index.test.mjs && esbuild src/achievements/achievements.test.ts --bundle --platform=node --format=esm --external:node:* --outfile=.test/achievements.test.mjs && node --test .test/achievements.test.mjs"
   },
   "dependencies": {
     "pixi.js": "^8.6.0"

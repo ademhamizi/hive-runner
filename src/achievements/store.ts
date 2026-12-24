@@ -2,7 +2,7 @@
 // achievement needs from the chain is read again on every load, so clearing this loses nothing
 // that chain can prove.
 
-import { cleanRun, type Facts, type RunFact } from "./achievements.ts";
+import { cleanRun, utcDay, type Facts, type RunFact } from "./achievements.ts";
 
 const KEY = "hiverunner_achievements";
 const MAX_LOCAL = 2000; // runs kept per browser (~80 bytes each)
@@ -31,12 +31,13 @@ function load(): Stored {
 }
 function save(s: Stored) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* full or blocked: the chain still has it */ } }
 
-/** The facts for an account ("" = a guest: this browser's guest runs only). */
+/** The facts for an account ("" = a guest: this browser's guest runs only, nothing known from the chain). */
 export function factsFor(account: string): Facts {
   const s = load();
   return {
-    chain: account ? s.chain[account] ?? [] : [],
+    chain: account && Object.hasOwn(s.chain, account) ? s.chain[account] : null,
     local: s.local.filter((r) => r.account === account).map(({ account: _a, ...run }) => run),
+    day: utcDay(Date.now() / 1000),
   };
 }
 
