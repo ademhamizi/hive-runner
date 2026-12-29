@@ -4,7 +4,7 @@ import { runnerDash } from "./specs/runnerDash.ts";
 import { makeActivity, type ActivityInputs } from "./activity/mockActivity.ts";
 import { applyHooks } from "./runtime/hooks.ts";
 import { createEngine, type ArchetypeEngine } from "./runtime/createEngine.ts";
-import type { RaceGhost } from "./runtime/RunnerEngine.ts";
+import { levelArc, type RaceGhost } from "./runtime/RunnerEngine.ts";
 import type { EngineState } from "./runtime/FallingEngine.ts";
 import { HiveFeed } from "./hive/HiveFeed.ts";
 import { PostFeed, type HivePost } from "./hive/PostFeed.ts";
@@ -16,6 +16,8 @@ import { markPlayed, recordRun, getStreak, getQuests, getDailyBonusLives } from 
 import { resolveCosmetics, applyRun, getLevelInfo, ownedIds, getEquipped, equip, getMilestones } from "./cosmetics/progression.ts";
 import { byType, byId, unlockLabel, perkLabel, TYPES, type CosmeticType } from "./cosmetics/catalog.ts";
 import { sound } from "./audio/sound.ts";
+import { savePost, getReadingList, markRead, removePost, clearReadingList, postKey, postUrl } from "./report/readingList.ts";
+import { fitRunReport, focusRunReport, hideRunReport, renderRunReport } from "./report/runReport.ts";
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -268,14 +270,17 @@ renderQuests();
 let hiveAccount = "";
 let realEnergy: ActivityInputs | null = null; // live on-chain energy inputs when logged in
 let postCoinsThisRun = 0; // for the "collect N post-coins" daily quest
+let runPosts: HivePost[] = []; // the posts collected this run, for the run report
 // The run in progress: who started it and when (wall clock + chain head), fixed at run start.
 interface RunStart { account: string; ranked: boolean; startTs: number; startBlock: number; }
 // A finished run waiting to be posted. It survives restarts, equips and mode changes, and is only
 // replaced when another run finishes (or cleared once posted) — one stray tap can't discard it.
 interface FinishedRun extends RunStart { score: number; level: number; durationMs: number; postCoins: number; }
 let runStart: RunStart | null = null;
+let runStartMs = 0; // the same moment in ms, for the run report's clock
 let finishedRun: FinishedRun | null = null;
 let gameOverAt = 0;       // performance.now() at game over — taps right after death are ignored
+let reportAt = 0;      // when the run report last appeared: a slow device needs a moment to build it
 let lastGameOver = false;
 // Ranked (default): trail perks OFF, score postable to the weekly contest (fair).
 // Free-play: trail perks ON, score NOT contest-eligible.
@@ -307,10 +312,22 @@ const pcLink = $("pc-link") as HTMLAnchorElement;
 const pcClose = $("pc-close") as HTMLButtonElement;
 const POST_CARD_MS = 8000;
 const postCardOpen = () => postCard.classList.contains("show");
+let cardPost: HivePost | null = null;
 const hidePostCard = () => postCard.classList.remove("show");
-function showPostCard(post: HivePost, points = 0) {
-  postCoinsThisRun++; // a post-coin was just collected (drives a daily quest)
+// `collected` is false only for the ?pt=1 dev preview: a post nobody grabbed is neither counted nor saved.
+function showPostCard(post: HivePost, points = 0, collected = true) {
   const author = isAccountName(post.author) ? post.author : "";
+  let saved = false;
+  cardPost = author ? post : null; // never leave the previous post behind for this card's click
+  if (collected) {
+    if (author) {
+      postCoinsThisRun++; // a post-coin was just collected (drives a daily quest)
+      // kept to read after the run; the feed repeats posts, so the report lists each one once
+      if (!runPosts.some((p) => postKey(p) === postKey(post))) runPosts.push(post);
+      saved = savePost(post);
+      renderSavedCount();
+    }
+  }
   pcLink.href = author
     ? `https://peakd.com/@${author}` + (post.permlink ? "/" + encodeURIComponent(post.permlink) : "")
     : "https://peakd.com";
@@ -319,7 +336,10 @@ function showPostCard(post: HivePost, points = 0) {
   img.addEventListener("error", () => { img.src = avatarUrl(author); }, { once: true });
   img.src = post.image ? `https://images.hive.blog/120x120/${post.image}` : avatarUrl(author);
   const source = postFeed.isPersonal ? "Your feed" : "Fresh on Hive";
-  const who = el("span", "pc-who", `📝 ${source} · @${author}` + (post.community ? ` · ${post.community}` : ""));
+  const who = el("span", "pc-who", `📝 ${source} · @${author}`);
+  if (post.community) who.append(" · ", el("bdi", "", post.community)); // isolated: see the title below
+  const title = el("span", "pc-title", post.title);
+  title.dir = "auto"; // right-to-left titles set their own direction
   const stats = [
     post.votes ? `👍 ${post.votes}` : "",
     post.comments ? `💬 ${post.comments}` : "",
@@ -327,13 +347,16 @@ function showPostCard(post: HivePost, points = 0) {
     post.minutes ? `⏱ ${post.minutes} min read` : "",
   ].filter(Boolean).join("  ·  ") || "Just posted: be one of the first readers";
   const gain = el("span", "pc-gain", points ? `+${points} pts ` : "");
-  gain.append(el("small", "", `· post #${postCoinsThisRun} this run`));
+  // a post the report can't list (its author isn't an account name) isn't counted here either
+  const kept = !author ? "" : `· #${postCoinsThisRun} this run${saved ? " · saved to 📚" : ""}`;
+  gain.append(el("small", "", collected ? kept : "· preview, not saved"));
   const cta = el("span", "pc-cta");
   cta.append(el("span", "pc-key", "Read · Enter ↵"), el("span", "pc-touch", "Tap to read"));
   const foot = el("span", "pc-foot");
   foot.append(gain, cta);
   const body = post.excerpt ? [el("span", "pc-excerpt", post.excerpt)] : [];
-  pcLink.replaceChildren(img, who, el("span", "pc-title", post.title), ...body, el("span", "pc-stats", stats), foot);
+  for (const b of body) b.dir = "auto";
+  pcLink.replaceChildren(img, who, title, ...body, el("span", "pc-stats", stats), foot);
   pcLink.title = "Opens on PeakD in a new tab; the run pauses while you read";
   // restart the countdown bar; when it runs out, the card hides
   postCard.style.setProperty("--pc-ms", `${POST_CARD_MS}ms`);
@@ -341,10 +364,125 @@ function showPostCard(post: HivePost, points = 0) {
   void postCard.offsetWidth;
   postCard.classList.add("show");
 }
-// Opening a post steals focus: pause a running game so the player doesn't lose a life reading.
+// Reading takes the player's eyes off the run: pause it, so they don't lose a life.
+const pauseToRead = () => { if (started && !paused && !lastGameOver) togglePause(); };
 function onPostOpened() {
-  if (started && !paused && !lastGameOver) togglePause();
+  pauseToRead();
   pcLink.querySelector(".pc-cta")?.replaceChildren("Opened ✓");
+  if (cardPost) postOpened(cardPost);
+}
+// A post opened from the card, the run report or the saved list counts as read.
+function postOpened(p: HivePost) {
+  markRead(postKey(p));
+  if (savedDialog.open) setTimeout(renderSavedList, 0); // after the click has opened the link
+}
+
+// --- 📚 Saved posts: every post collected in a run, kept to read later ---------------------
+// No resident panel: a small "📚 N saved" button (here, and in the run report) opens the list in a
+// dialog. The list is only built when it is opened, so a pickup mid-run costs one count update.
+const runReportEl = $("run-report");
+const savedOpenBtn = $("saved-open") as HTMLButtonElement;
+const savedDialog = $("saved") as HTMLDialogElement;
+const savedListEl = $("saved-list");
+const savedClear = $("saved-clear") as HTMLButtonElement;
+const savedNote = $("saved-note");
+const SAVED_NOTE = savedNote.textContent ?? "";
+const savedPosts = () => getReadingList().filter((p) => isAccountName(p.author));
+function renderSavedCount() {
+  const n = savedPosts().length;
+  // both ways in: the page's button and, while it is up, the run report's
+  for (const b of [savedOpenBtn, runReportEl.querySelector<HTMLButtonElement>(".rr-saved")]) {
+    if (b) { b.hidden = n === 0; b.textContent = `📚 ${n} saved`; }
+  }
+}
+// A change that couldn't be stored leaves the row on screen, so say why.
+function noteStored(ok: boolean) {
+  savedNote.textContent = ok ? SAVED_NOTE : "This browser's storage is full or blocked, so the list can't be changed.";
+  savedNote.classList.toggle("warn", !ok);
+}
+function openSaved() {
+  pauseToRead(); // like the post card: it stays paused until the player presses Resume
+  noteStored(true);
+  renderSavedList();
+  if (!savedDialog.open) savedDialog.showModal(); // modal: focus moves in, Esc closes, the page is inert
+}
+savedOpenBtn.addEventListener("click", openSaved);
+$("saved-close").addEventListener("click", () => savedDialog.close());
+// A tap outside the box closes it too: a phone has no Esc key. The press must start outside as well, so
+// dragging out of the list (selecting a title) doesn't close it.
+const outsideSaved = (e: MouseEvent) => {
+  const r = savedDialog.getBoundingClientRect();
+  return e.target === savedDialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+};
+let pressedOutsideSaved = false;
+savedDialog.addEventListener("pointerdown", (e) => { pressedOutsideSaved = outsideSaved(e); });
+savedDialog.addEventListener("click", (e) => { if (pressedOutsideSaved && outsideSaved(e)) savedDialog.close(); });
+savedDialog.addEventListener("close", () => { renderSavedCount(); if (runReportEl.classList.contains("show")) focusRunReport(runReportEl); });
+savedClear.addEventListener("click", () => { noteStored(clearReadingList()); renderSavedList(); });
+function ago(ts: number): string {
+  const m = Math.round((Date.now() - ts) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+}
+function renderSavedList() {
+  const list = savedPosts();
+  renderSavedCount(); // a remove or "Clear all" updates the button at once
+  const unread = list.filter((p) => !p.read).length;
+  $("saved-count").textContent = !list.length ? "empty" : unread ? `${list.length} saved · ${unread} unread` : `${list.length} saved · all read`;
+  savedClear.hidden = !list.length;
+  if (!list.length) {
+    savedListEl.replaceChildren(el("li", "rl-empty", "Grab the purple 📝 coins in a run: each one is a real Hive post, saved here to read later."));
+    return;
+  }
+  savedListEl.replaceChildren(...list.map((p) => {
+    const li = el("li", p.read ? "rl-item read" : "rl-item");
+    const a = el("a", "rl-link");
+    a.href = postUrl(p); a.target = "_blank"; a.rel = "noopener noreferrer";
+    const img = el("img", ""); img.src = avatarUrl(p.author); img.alt = ""; img.loading = "lazy";
+    const txt = el("span", "rl-txt");
+    const title = el("span", "rl-title", p.title);
+    title.dir = "auto"; // right-to-left titles set their own direction
+    const by = el("span", "rl-by", `@${p.author}`);
+    if (p.community) by.append(" · ", el("bdi", "", p.community)); // isolated, so it can't reorder the rest
+    by.append(` · ${ago(p.savedAt)}${p.read ? " · ✓ read" : ""}`);
+    txt.append(title, by);
+    a.append(img, txt);
+    a.addEventListener("click", () => postOpened(p));
+    const x = el("button", "rl-x", "✕");
+    x.type = "button"; x.title = "Remove"; x.setAttribute("aria-label", `Remove "${p.title}"`);
+    x.addEventListener("click", () => { noteStored(removePost(postKey(p))); renderSavedList(); });
+    li.append(a, x);
+    return li;
+  }));
+}
+renderSavedCount();
+
+// --- Run report: shown over the stage when a run ends -------------------------------------
+// The report is modal, so everything behind it is inert while it is up: a stray click on Ranked/Free-play
+// or the wardrobe would restart the scene and throw the run's summary away. The page dims to show it.
+function setBehindReport(inert: boolean) {
+  const stage = $("stage-host");
+  for (const n of [...$("app").children, ...stage.children]) {
+    if (n !== stage && n !== runReportEl) (n as HTMLElement).inert = inert;
+  }
+}
+function hideReport() {
+  hideRunReport(runReportEl);
+  setBehindReport(false);
+}
+addEventListener("resize", () => { if (runReportEl.classList.contains("show")) fitRunReport(runReportEl); });
+// Closing the report leaves the finished scene with the usual "Play again" button.
+function closeRunReport() {
+  hideReport();
+  if (lastGameOver) { setOverlay("playagain"); overlayBtn.focus(); }
+}
+// While the report is up it holds keyboard focus: Tab cycles inside it, so nothing it covers
+// (the page controls, the username box) can be reached or typed into.
+function trapReportFocus(e: KeyboardEvent) {
+  e.preventDefault();
+  const items = [...runReportEl.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), .rr-scroll")];
+  const i = items.indexOf(document.activeElement as HTMLElement); // -1: anything outside the report
+  const next = i === -1 ? (e.shiftKey ? items.length - 1 : 0) : (i + (e.shiftKey ? items.length - 1 : 1)) % items.length;
+  items[next].focus();
 }
 pcLink.addEventListener("click", onPostOpened);
 pcClose.addEventListener("click", hidePostCard);
@@ -398,7 +536,8 @@ function updatePauseBtn() {
   postCard.classList.toggle("hold", paused); // a collected post waits while the run is paused
 }
 function markRunStart() {
-  runStart = { account: hiveAccount, ranked: mode === "ranked", startTs: Math.floor(Date.now() / 1000), startBlock: hiveFeed.blockNum || 0 };
+  runStartMs = Date.now();
+  runStart = { account: hiveAccount, ranked: mode === "ranked", startTs: Math.floor(runStartMs / 1000), startBlock: hiveFeed.blockNum || 0 };
 }
 function beginPlay() {
   started = true; paused = false; setOverlay("none"); updatePauseBtn();
@@ -407,10 +546,11 @@ function beginPlay() {
   const { streak, increased } = markPlayed(); // count today's play toward the streak
   if (increased) { showToast(`🔥 ${streak}-day streak!`); renderQuests(); }
 }
-function resumePlay() { paused = false; setOverlay("none"); updatePauseBtn(); sound.resumeMusic(); }
+function resumePlay() { setPaused(false); setOverlay("none"); updatePauseBtn(); sound.resumeMusic(); }
+function setPaused(v: boolean) { paused = v; if (engine) engine.paused = v; }
 function togglePause() {
   if (!started || lastGameOver) return;
-  paused = !paused;
+  setPaused(!paused);
   setOverlay(paused ? "resume" : "none");
   updatePauseBtn();
   if (paused) sound.pauseMusic(); else sound.resumeMusic();
@@ -644,9 +784,15 @@ async function boot() {
   renderMute();
   muteBtn.addEventListener("click", toggleMute);
   addEventListener("keydown", (e) => {
+    if (savedDialog.open) return; // the saved list is a native modal: it handles its own keys (Esc closes it)
     const t = e.target as HTMLElement | null;
+    if (e.key === "Tab" && runReportEl.classList.contains("show")) { trapReportFocus(e); return; }
     const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     if (typing) return;
+    // Space scrolls the run report, but not while the player is still mashing (or holding) jump as they die:
+    // that would carry them past their own score.
+    if (e.key === " " && runReportEl.classList.contains("show") && !(t instanceof Element && t.closest("a, button"))
+      && (e.repeat || performance.now() - reportAt < DEATH_TAP_GUARD_MS)) { e.preventDefault(); return; }
     if (e.key === "m" || e.key === "M") toggleMute();
     // a collected post opens with Enter (new tab, run pauses) and closes with Esc
     else if (e.key === "Enter" && !e.repeat && postCardOpen() && t !== pcClose) {
@@ -654,11 +800,18 @@ async function boot() {
       window.open(pcLink.href, "_blank", "noopener,noreferrer");
       onPostOpened();
     } else if (e.key === "Escape" && postCardOpen()) hidePostCard();
+    else if (e.key === "Escape" && runReportEl.classList.contains("show")) closeRunReport();
+    // the run report: Enter plays again. Focus stays inside the report, so the only exception is a link or
+    // button in it, where Enter does what that control says (open the post, enter the contest, close).
+    else if (e.key === "Enter" && !e.repeat && runReportEl.classList.contains("show") && !(t instanceof Element && runReportEl.contains(t) && t.closest("a, button"))) {
+      e.preventDefault();
+      overlayBtn.click(); // same path as the Play again button, including the just-died tap guard
+    }
   });
 
   start(false); // set up the flagship game in a "ready" state — press Start to play
-  if (qp.get("play") === "1") beginPlay(); // dev: skip the Start overlay
-  if (qp.get("pt") === "1") showPostCard({ author: "yalloveme", permlink: "sample", title: "NOT EVERY CROWN BELONGS TO A KING", community: "Hive", excerpt: "A short story about power, patience and the people who quietly hold a community together when nobody is watching…", votes: 42, comments: 7, payout: 3.18, minutes: 4 }, 20); // dev: preview the post card
+  if (qp.get("play") === "1") { hideIntro(); beginPlay(); } // dev: skip the story card and the Start overlay
+  if (qp.get("pt") === "1") showPostCard({ author: "yalloveme", permlink: "sample", title: "NOT EVERY CROWN BELONGS TO A KING", community: "Hive", excerpt: "A short story about power, patience and the people who quietly hold a community together when nobody is watching…", votes: 42, comments: 7, payout: 3.18, minutes: 4 }, 20, false); // dev: preview the post card (not collected, not saved)
 }
 
 function start(autostart = false) {
@@ -672,6 +825,8 @@ function start(autostart = false) {
   sound.setTheme(currentSpec.world.audioTheme); // each game's spec picks its sound (chiptune, arcade, calm or none)
   if (autostart) sound.startMusic(); else sound.stopMusic();
   postCoinsThisRun = 0;
+  runPosts = [];
+  hideReport();
   if (autostart) markRunStart(); else runStart = null;
   updatePostBtn();
 
@@ -720,6 +875,7 @@ function onState(s: EngineState) {
     for (const label of done) showToast(`🎯 Quest complete: ${label}`);
     renderQuests(); // reflect updated progress (not just completions)
     // progression: award XP, surface level-ups + newly-unlocked cosmetics
+    const bestBefore = getMilestones().bestScore; // read before this run updates it
     const prog = applyRun({ score: s.score, level: s.level, postCoins: postCoinsThisRun, streak: getStreak() });
     if (prog.leveledUp) showToast(`⭐ Level ${prog.newLevel}!`);
     for (const c of prog.newlyUnlocked) showToast(`🎁 Unlocked: ${c.name}`);
@@ -727,6 +883,31 @@ function onState(s: EngineState) {
     setOverlay("playagain");
     updatePauseBtn();
     updatePostBtn();
+    // the run report replaces the bare "Play again" button; this run's posts are listed in it
+    hidePostCard();
+    overlayBtn.style.display = "none";
+    // Clock time, not s.elapsed (play time, which the contest uses): Hive keeps sealing blocks during a pause,
+    // and the report prints this next to the number of blocks sealed.
+    const seconds = Math.max(s.elapsed, Date.now() - runStartMs) / 1000;
+    setBehindReport(true); // at once, so nothing behind can be clicked while the report is on its way
+    // This runs inside the engine's update(), in the frame the player dies in. Building the report there froze
+    // that frame, the longer the more posts were found, so it is built in the next one.
+    requestAnimationFrame(() => {
+      if (!lastGameOver) return; // the scene was restarted in between
+      renderRunReport(runReportEl, {
+        score: s.score, level: s.level, levelName: s.tally ? levelArc(s.level).name : undefined, seconds,
+        bestBefore, xp: prog.xpGained, tally: s.tally, posts: runPosts, saved: savedPosts().length,
+        personalFeed: postFeed.isPersonal, contestBlocker: postBlocker(), holdMs: DEATH_TAP_GUARD_MS,
+      }, {
+        playAgain: () => overlayBtn.click(),
+        close: closeRunReport,
+        enterContest: () => postScoreBtn.click(),
+        openedPost: postOpened,
+        openSaved,
+        avatar: avatarUrl,
+      });
+      reportAt = performance.now();
+    });
   }
 }
 
