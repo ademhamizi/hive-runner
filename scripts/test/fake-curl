@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# A pretend `curl` for testing indexer-cron.sh's adaptive mode (HIVE_RUNNER_ADAPTIVE=1): no network.
+# It serves $FAKE_GH_DIR/board as the public leaderboard.json, but only to the exact call the script
+# should make: that URL, -f (an HTTP error is an error), -sS and a --max-time. Anything else is refused,
+# so a dropped flag or a changed address fails the tests. The board file may instead say:
+#   fail   an HTTP error        hang   it never answers
+#   big    a real leaderboard with a new score, padded to 3 MB (leaves big-sent if all of it was taken)
+#   wide   just over 1 MB, in 0.26 million characters: an old score, 4-byte padding, then a new score. The
+#          limit falls in the last line, so the download ends normally and only the new score is cut off
+#   die    the script itself is killed while it reads (FAKE_TEST_PID: the test shell, which is spared)
+# Every call is appended to calls.log, like fake-gh's.
+set -u
+d="${FAKE_GH_DIR:?FAKE_GH_DIR is not set}"
+echo "curl $*" >> "$d/calls.log"
+
+all="$*"
+refuse() { echo "fake-curl: $1 (called with: $all)" | tee -a "$d/refused" >&2; exit 2; }
+want="https://raw.githubusercontent.com/hdev-core/hive-runner/main/data/leaderboard.json"
+url=""; flags=""; max_time=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --max-time) max_time="${2:-}"; shift ;;
+    --*) refuse "unexpected option $1" ;;
+    -*) flags="$flags${1#-}" ;;
+    *) if [ -n "$url" ]; then refuse "a second address, $1"; fi; url="$1" ;;
+  esac
+  shift
+done
+if [ "$url" != "$want" ]; then refuse "wrong address '$url'"; fi
+for f in f s S; do case "$flags" in *$f*) ;; *) refuse "-$f is missing" ;; esac; done
+if ! [[ "$max_time" =~ ^[1-9][0-9]*$ ]]; then refuse "--max-time is missing"; fi
+
+case "$(head -n 1 "$d/board" 2>/dev/null)" in
+  fail) echo "curl: (22) The requested URL returned error: 503" >&2; exit 22 ;;
+  hang) exec sleep 30 ;;
+  big)  echo '{ "contests": { "2027-W02": ['; head -c 3000000 /dev/zero | tr '\0' ' '
+        if echo '{ "account": "late", "score": 1, "ts": 1899999999 } ] } }' 2>/dev/null; then : > "$d/big-sent"; fi; exit ;;
+  wide) echo '{ "contests": { "2027-W02": [ { "account": "old", "score": 1, "ts": 1700000000 },'
+        head -c 262100 /dev/zero | tr '\0' 'x' | sed 's/x/😀/g'
+        printf '%600s%s\n' '' '{ "account": "late", "score": 1, "ts": 1899999999 } ] } }'; exit ;;
+  die)  p=$PPID; up=""
+        while [ "$p" -gt 1 ] && [ "$p" != "${FAKE_TEST_PID:?}" ]; do up="$up $p"; p=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status"); done
+        # shellcheck disable=SC2086  # a list of process ids, split on purpose
+        if [ "$p" = "$FAKE_TEST_PID" ]; then kill -9 $up; fi; exit 1 ;;
+esac
+cat "$d/board"

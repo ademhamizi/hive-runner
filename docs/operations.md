@@ -53,8 +53,8 @@ press of "Run workflow" like a message on an unreliable network, borrowing TCP's
   an alert); one a person disabled is left off.
 
 Needs `bash`, `flock`, `env`, `sh`, `cron`, `gh`, `/proc` and coreutils (`date`, `stat`, `timeout`,
-`mktemp`, `realpath`) — all present on any ordinary Linux box. The token file and the state directory
-must be owned by the user whose crontab runs it (or by root) and must not be writable by group or
+`mktemp`, `realpath`), plus `curl` for the adaptive interval — all present on any ordinary Linux box.
+The token file and the state directory must be owned by the user whose crontab runs it (or by root) and must not be writable by group or
 others, and neither may any directory above them unless it is sticky like `/tmp`: anyone who can
 create names in those directories can swap one under the script between the moment it checks a file
 and the moment it opens it, and anyone who can write a parent can swap the whole directory.
@@ -91,6 +91,51 @@ exception in that family: the tick that withholds a press because of it *does* r
 Its log and state live in `~/.local/state/hive-runner/`; `indexer-cron.sh --status` shows what it has
 learnt. All settings are in the script's header. Tests: `bash scripts/test/indexer-cron.test.sh` (any
 Linux; a pretend GitHub, so no token or network needed).
+
+### Adaptive interval (opt-in)
+
+At a fixed 10 minutes the presser runs the indexer 144 times a day, and every run is a commit on `main`,
+even when nobody played. With `HIVE_RUNNER_ADAPTIVE=1` (a line in the crontab, next to `MAILTO`), player
+activity sets the gap instead. It is AIMD from TCP congestion control, mirrored:
+
+- **New scores halve the gap** (people are waiting to see them). **Nothing new adds 5 minutes.**
+- **Always 5 to 20 minutes.** One function, `clamp_gap`, applies the bounds on every use, so no state
+  value can move the gap outside them.
+- **It moves only the next press.** The timeout, the ACK matching, the stuck alert and the backoff are
+  unchanged: a failed press still backs off 2, 4, 8, then `HIVE_RUNNER_INTERVAL` minutes.
+- It starts at `HIVE_RUNNER_INTERVAL`, clamped to 5 to 20 minutes. From the ceiling, a burst reaches the floor in 2 presses
+  (20, 10, 5); a quiet spell climbs back 5 minutes a press.
+
+**The signal, and what it costs.** Nothing the presser already reads says whether scores arrived: every
+run commits, because the checkpoint (`lastBlock`) moves even when nothing was found. So after each ACK it
+reads the public `data/leaderboard.json`, the file the game shows, and compares its newest score time with
+the one it saw last. That is one request per press, never per tick: raw.githubusercontent.com, not the
+API, without the token, about 0.3 KB today. It reads at most 1 MB (6 weeks of 100 rows, all the indexer
+keeps, is about 0.1 MB); anything bigger is refused. It needs `curl`. Two limits: only a player's new best changes
+the leaderboard, and that host caches for up to 5 minutes, so a new score can count one press late.
+
+**State and restarts.** Two values in the state file. `gap` is the seconds from one press to the next
+(0 = not learnt yet, start at `HIVE_RUNNER_INTERVAL`); `newest` is the newest score time at the last read.
+A missing or garbled `gap` restarts at `HIVE_RUNNER_INTERVAL`, and an out-of-range one is clamped. A
+missing `newest` costs at most one halving: the next read counts as nothing new and learns it again. If a
+read fails, or the leaderboard holds no score time, both values stay as they were; the log says so, and it is
+not a failure. The ACK is saved before the read, so nothing that goes wrong here can cost it. Switched off, the next
+press goes back to `HIVE_RUNNER_INTERVAL` (the two values stay in the file, unused). `--status` shows the gap.
+
+**What to expect.** A simulation over 200 weeks, with the rule as built and the real time each run took
+to answer (indexer runs from 1 Jul to 19 Dec 2026, median 25 s). Only the first row is real player activity;
+the other three are assumed.
+
+| Week | Runs a day, fixed 10 min → adaptive | Average wait for a score to show |
+|---|---|---|
+| Real so far: 1 score in 24 weeks | 144 → 72 | 6.8 → 7.5 min |
+| Assumed: ~5 sessions a day | 144 → 78 | 5.5 → 7.7 to 9.8 min |
+| Assumed: ~25 sessions a day | 144 → about 100 | 5.5 → 5.9 to 7.5 min |
+| Assumed: ~5 sessions a day, plus a 60-score Sunday rush | 144 → 80 | 5.5 → 6.4 to 8.0 min |
+
+Each range runs from a fresh leaderboard read to one 5 minutes stale. For comparison, a plain
+`HIVE_RUNNER_INTERVAL=1200` also gives 72 runs a day, but an average wait of 10.4 to 10.5 min in every
+assumed week. Install with the fixed interval first, watch the real thing, then switch this on.
 
 ### Why this matters more than it looks
 
