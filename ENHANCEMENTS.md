@@ -37,7 +37,7 @@ games of chance for money — ever.
 |---|---|---|
 | **Real on-chain energy** (RC/mana + 24h ops + Actifit steps) | ✅ | "Be active on Hive → power up." |
 | **Daily streaks + quests** | 🔨 | Consecutive-day play streak + 3 rotating daily objectives; completing them grants in-game boosts. Deterministic daily quest set (no backend). |
-| **Achievements / badges** | 💡 | Lifetime milestones (first 1k run, 100 witnesses passed, 30-day streak). Later mintable as Hive-Engine NFTs. |
+| **Achievements / badges** | ✅ | 8 lifetime badges (first post, 1,000 points, 30 signed days in a row…), worked out from the player's posted scores and this browser's runs. Later mintable as Hive-Engine NFTs. |
 | **Seasons / ladders** | 💡 | Monthly seasons with a reset ladder and season-end rewards; ties naturally to sponsor cycles. |
 | **Power-ups & special blocks** | 💡 | Temporary boosts (shield, magnet, 2×) and "boss blocks" tied to big on-chain events (a whale transfer spawns a mini-boss). |
 
