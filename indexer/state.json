@@ -1,5 +1,5 @@
 {
-  "lastBlock": 113012638,
+  "lastBlock": 113015931,
   "weeks": {
     "2026-W42": {
       "mcfarhat": {
@@ -11,5 +11,14 @@
       }
     }
   },
-  "lastRun": {}
+  "lastRun": {},
+  "allTime": {
+    "mcfarhat": {
+      "score": 4299,
+      "game": "Hive Runner",
+      "ts": 1792010385,
+      "level": 5,
+      "durationMs": 118795
+    }
+  }
 }

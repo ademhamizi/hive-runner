@@ -59,7 +59,8 @@ games of chance for money — ever.
 | **More archetypes** | 💡 | `reaction`, `maze` engines to broaden variety (spec model already supports it). |
 | **Cosmetics / skins** | 🔨 | **P0 shipped** — XP + levels + unlockable courier skins / parcels / trails / world themes (Wardrobe UI), all procedural, cosmetic-only. Design + phasing: [docs/cosmetics-spec.md](./docs/cosmetics-spec.md). Next: P1 coin shop + depth; P2 on-chain ownership + tradable Hive-Engine NFTs. |
 | **First-minute friction** | ✅ | The hint sits on the stage, so it is on screen on every phone, and says that holding gives the full jump; every coin shows how much the score went up; Enter restarts from the run report (PR #8). *Raised by Adem, day 1.* |
-| **Difficulty modes / endless leaderboard** | 💡 | Casual vs. hardcore; a permanent all-time board alongside the weekly. |
+| **All-time leaderboard** | ✅ | Each player's best run ever, in its own tab beside the weekly board. |
+| **Difficulty modes** | 💡 | Casual vs. hardcore. |
 
 ## 5. Hive-native depth
 
@@ -80,7 +81,7 @@ games of chance for money — ever.
 | **Scheduled Action score indexer** | ✅ | Zero-server leaderboard aggregation. |
 | **Keychain login + persistent session** | ✅ | |
 | **Self-hosted CORS image proxy** | ✅ | Avatars come from `usermedia.actifit.io/hive-avatar/<account>` (actifit/image-hoster #5) instead of `wsrv.nl`. |
-| **HAF-based indexer** | 💡 | If score volume outgrows block-streaming in an Action, move to a HAF app / small service; add all-time aggregates. |
+| **HAF-based indexer** | 💡 | If score volume outgrows block-streaming in an Action, move to a HAF app / small service. |
 | **Server-side score validation / anti-cheat** | 💡 | Scores are currently self-reported (signed, but not gameplay-verified). For real prizes, add replay/seed verification or a trusted scoring path. |
 | **Sound & music** | ✅ | Synthesised chiptune SFX + music (`src/audio/`), voiced by the spec's `audioTheme`, persistent mute (button or `M`), no audio files. Adem's idea is built: each block's tick and block-coin chime are pitched by its op count on a pentatonic scale, and the music's hi-hats follow how busy the chain is. |
 

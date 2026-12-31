@@ -1,5 +1,5 @@
 {
-  "updated": 1798743479736,
+  "updated": 1798753374725,
   "current": "2026-W53",
   "contests": {
     "2026-W42": [
@@ -12,5 +12,15 @@
         "durationMs": 118795
       }
     ]
-  }
+  },
+  "allTime": [
+    {
+      "account": "mcfarhat",
+      "score": 4299,
+      "game": "Hive Runner",
+      "ts": 1792010385,
+      "level": 5,
+      "durationMs": 118795
+    }
+  ]
 }
