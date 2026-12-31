@@ -290,6 +290,8 @@
       .contest-head .grow { flex: 1; }
       .contest-head b { color: #ffd76a; }
       #contest-count { color: #9fd3ff; }
+      .all-head, #contest.open.all .week-head { display: none; }
+      #contest.open.all .all-head { display: inline; }
       #contest-caret { color: #7a7a92; transition: transform .15s; }
       #contest.open #contest-caret { transform: rotate(90deg); }
       #contest-body { display: none; padding: 0 10px 10px; }
@@ -421,10 +423,11 @@
       </div>
       <div id="contest">
         <div class="contest-head" id="contest-toggle">
-          <span>🏆 <b>Weekly Contest</b></span>
-          <span id="contest-week" class="muted"></span>
+          <span class="week-head">🏆 <b>Weekly Contest</b></span>
+          <span id="contest-week" class="week-head muted"></span>
+          <span class="all-head">🏆 <b>All-Time Best</b></span>
           <span class="grow"></span>
-          <span id="contest-count"></span>
+          <span id="contest-count" class="week-head"></span>
           <span id="contest-caret">▸</span>
         </div>
         <div id="contest-body">

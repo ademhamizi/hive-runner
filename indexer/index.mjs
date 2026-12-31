@@ -6,6 +6,7 @@
 // and best ever, and writes:
 //   - indexer/state.json      (checkpoint + full best-score maps, committed)
 //   - data/leaderboard.json   (public standings, served to the client via raw GitHub)
+// Accounts in indexer/excluded.json are recorded but never published (see docs/operations.md).
 //
 // No npm deps: uses Node 20+ global fetch. Idempotent and resumable.
 
@@ -28,6 +29,7 @@ const RPC_TIMEOUT_MS = 90_000;  // a 1000-block batch is ~15 MB and can take 15�
 
 const STATE_PATH = "indexer/state.json";
 const OUT_PATH = "data/leaderboard.json";
+const EXCLUDED_PATH = "indexer/excluded.json";
 
 let nodeIdx = 0;
 async function rpc(method, params) {
@@ -169,11 +171,27 @@ function readState(path) {
   if (!s || typeof s !== "object" || typeof s.weeks !== "object" || s.weeks === null || !Number.isFinite(s.lastBlock)) {
     throw new Error(`${path} has an unexpected shape — refusing to overwrite standings`);
   }
-  if (s.allTime !== undefined && (typeof s.allTime !== "object" || s.allTime === null || Array.isArray(s.allTime))) {
+  if (s.allTime !== undefined && (typeof s.allTime !== "object" || s.allTime === null || Array.isArray(s.allTime) ||
+      Object.values(s.allTime).some((e) => !isNum(e?.score)))) {
     throw new Error(`${path} has an unexpected allTime — refusing to overwrite standings`);
   }
   s.lastRun ||= {};
   return s;
+}
+
+// The accounts whose scores are kept off every board, as a Set. A name that can't be one is an error,
+// so a typo doesn't leave the score up without a word.
+export function excludedAccounts(list) {
+  if (!Array.isArray(list)) throw new Error("the excluded list must be an array of account names");
+  const bad = list.findIndex((a) => typeof a !== "string" || !/^[a-z][a-z0-9.-]{2,15}$/.test(a));
+  if (bad >= 0) throw new Error(`the excluded list has ${JSON.stringify(list[bad])}, which is not a Hive account name`);
+  return new Set(list);
+}
+
+// A list that can't be read stops the run: publishing without it would put a removed score back.
+export function loadExcluded(path) {
+  try { return excludedAccounts(JSON.parse(readFileSync(path, "utf8"))); }
+  catch (e) { throw new Error(`${path}: ${e.message} — refusing to publish without the excluded list`); }
 }
 
 function saveJson(path, obj) {
@@ -187,29 +205,28 @@ const own = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined);
 
 // Keep an account's best entry on a board. On a tie the earlier run stays.
 function keepBest(board, account, entry) {
+  if (!isNum(entry?.score)) return;
   const cur = own(board, account);
   if (!cur || entry.score > cur.score) board[account] = entry;
 }
 
 // state.allTime[account] = the account's best run ever, same fields as a week's entry. It is never
-// pruned. A checkpoint from before this board has none, so it starts from the weeks still kept.
-function allTimeOf(state) {
-  if (!state.allTime) {
-    state.allTime = {};
-    for (const week of Object.keys(state.weeks).sort()) {
-      for (const [account, entry] of Object.entries(state.weeks[week])) keepBest(state.allTime, account, entry);
-    }
+// pruned. Every run fills it from all the weeks still kept, not only from the new scores, so scores
+// posted while this board was missing or switched off are picked up again.
+function updateAllTime(state) {
+  state.allTime ??= {};
+  for (const week of Object.keys(state.weeks).sort()) {
+    for (const [account, entry] of Object.entries(state.weeks[week])) keepBest(state.allTime, account, entry);
   }
   return state.allTime;
 }
 
-// state.weeks[week][account] = { score, game, ts, level, durationMs }  (ts = block time, seconds)
-// level/durationMs are retained for the manual pre-payout review of top scorers.
-export function recordScore(state, week, account, score, game, ts, level = 0, durationMs = 0) {
+// state.weeks[week][account] = { score, game, ts, level, durationMs, block, trx }  (ts = block time, seconds)
+// level/durationMs are retained for the manual pre-payout review of top scorers; block/trx lead back to
+// the score on chain.
+export function recordScore(state, week, account, entry) {
   if (!Object.hasOwn(state.weeks, week)) state.weeks[week] = {};
-  const entry = { score, game, ts, level, durationMs };
   keepBest(state.weeks[week], account, entry);
-  keepBest(allTimeOf(state), account, entry);
 }
 
 // Process a batch of blocks (as returned by block_api.get_block_range) into `state`.
@@ -223,7 +240,7 @@ export function processBlocks(state, blocks) {
     if (!week) continue;
     const blockTs = Math.floor(ts.getTime() / 1000);
     const ctx = { blockNum: blockNumFromId(blk.block_id), blockTs };
-    for (const tx of blk.transactions ?? []) {
+    for (const [i, tx] of (blk.transactions ?? []).entries()) {
       for (const rawOp of tx?.operations ?? []) {
         const { type, value } = normalizeOp(rawOp);
         if (type !== "custom_json" || value.id !== CUSTOM_ID) continue;
@@ -243,7 +260,8 @@ export function processBlocks(state, blocks) {
         const game = typeof payload.game === "string" ? payload.game.slice(0, 40) : "";
         const level = Number.isInteger(payload.level) ? payload.level : 0;
         const durationMs = isNum(payload.durationMs) ? Math.floor(payload.durationMs) : 0;
-        recordScore(state, week, account, Math.floor(payload.score), game, blockTs, level, durationMs);
+        const trx = String(blk.transaction_ids?.[i] ?? "");
+        recordScore(state, week, account, { score: Math.floor(payload.score), game, ts: blockTs, level, durationMs, block: ctx.blockNum, trx });
         found++;
       }
     }
@@ -253,13 +271,14 @@ export function processBlocks(state, blocks) {
 
 async function main() {
   const state = loadState(STATE_PATH, OUT_PATH);
+  const excluded = loadExcluded(EXCLUDED_PATH);
   const head = (await rpc("condenser_api.get_dynamic_global_properties", [])).head_block_number;
   if (!head) throw new Error("no head block");
 
   // First run: start ~1h back so we don't rescan chain history that predates the game.
   const from = state.lastBlock ? state.lastBlock + 1 : Math.max(1, head - 1200);
   const to = Math.min(head, from + MAX_BLOCKS_PER_RUN - 1);
-  if (from > head) { console.log("nothing new; head", head); return finalize(state, head); }
+  if (from > head) { console.log("nothing new; head", head); return finalize(state, head, true, excluded); }
 
   let scanned = 0, found = 0;
   for (let start = from; start <= to; start += BATCH) {
@@ -276,19 +295,20 @@ async function main() {
 
   if (scanned > 0) state.lastBlock = from + scanned - 1;
   console.log(`scanned ${scanned} blocks (${from}..${from + scanned - 1} of head ${head}), found ${found} score ops`);
-  finalize(state, head);
+  finalize(state, head, true, excluded);
 }
 
 // Public rows of a board: best score first, and on a tie whoever got there first.
-function topRows(board, max) {
+function topRows(board, max, excluded) {
   return Object.entries(board)
+    .filter(([account]) => !excluded.has(account))
     .map(([account, v]) => ({ account, score: v.score, game: v.game, ts: v.ts, level: v.level ?? 0, durationMs: v.durationMs ?? 0 }))
     .sort((a, b) => b.score - a.score || a.ts - b.ts)
     .slice(0, max);
 }
 
-export function finalize(state, head, write = true) {
-  const allTime = allTimeOf(state); // before pruning: a week about to go may hold someone's best
+export function finalize(state, head, write = true, excluded = new Set()) {
+  const allTime = updateAllTime(state); // before pruning: a week about to go may hold someone's best
   // prune old weeks
   const weeks = Object.keys(state.weeks).sort();
   while (weeks.length > KEEP_WEEKS) delete state.weeks[weeks.shift()];
@@ -298,13 +318,13 @@ export function finalize(state, head, write = true) {
 
   // build the public standings file
   const contests = {};
-  for (const [week, accounts] of Object.entries(state.weeks)) contests[week] = topRows(accounts, TOP_PER_WEEK);
-  const out = { updated: Date.now(), current: weekIdFromDate(new Date()), contests, allTime: topRows(allTime, TOP_ALL_TIME) };
+  for (const [week, accounts] of Object.entries(state.weeks)) contests[week] = topRows(accounts, TOP_PER_WEEK, excluded);
+  const out = { updated: Date.now(), current: weekIdFromDate(new Date()), contests, allTime: topRows(allTime, TOP_ALL_TIME, excluded) };
 
   if (write) {
     saveJson(STATE_PATH, state);
     saveJson(OUT_PATH, out);
-    console.log(`wrote ${OUT_PATH} · current ${out.current} · ${Object.keys(contests).length} week(s) · ${out.allTime.length} all-time · headBlock ${head}`);
+    console.log(`wrote ${OUT_PATH} · current ${out.current} · ${Object.keys(contests).length} week(s) · ${out.allTime.length} all-time · ${excluded.size} excluded · headBlock ${head}`);
   }
   return out;
 }

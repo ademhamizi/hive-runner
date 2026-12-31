@@ -17,6 +17,7 @@
 // players are the canaries: whenever any of them plays, the whole pipeline (chain → indexer → public
 // file) is checked end to end. A score state.json records must also show in leaderboard.json, the file
 // the game reads ("unpublished"). When none of them has posted, an empty leaderboard is an empty game.
+// Accounts in indexer/excluded.json are kept off the leaderboard on purpose, so they are not checked.
 //
 // WHY 36 HOURS (the full numbers are in docs/operations.md)
 //   - An hourly check over all 1,530 indexer runs from July to December 2026 would have raised
@@ -26,8 +27,8 @@
 //     longer catch up, so at 36 h the leaderboard is really behind, not just late.
 //   Lower it when the indexer runs more often.
 //
-// It reads only public data and needs no credentials: the two files the game itself reads from
-// raw.githubusercontent.com, and public Hive API nodes.
+// It reads only public data and needs no credentials: the leaderboard, the indexer's checkpoint and its
+// excluded list from raw.githubusercontent.com, and public Hive API nodes.
 //
 // USAGE   node scripts/leaderboard-watch.mjs [--quiet]
 //   exit 0   fine, or an empty game       (--quiet prints nothing in this case)
@@ -41,11 +42,12 @@
 //                               whoever runs that account runs that part)
 //   HIVE_RUNNER_DATA_URL        the public leaderboard.json (a URL or a local file)
 //   HIVE_RUNNER_STATE_URL       the public state.json (a URL or a local file)
+//   HIVE_RUNNER_EXCLUDED_URL    the public excluded.json (a URL or a local file)
 //   HIVE_RUNNER_NODES           Hive API nodes, comma-separated
 //   HIVE_RUNNER_NOW             the time, in Unix seconds (for tests)
 
 import { readFile } from "node:fs/promises";
-import { processBlocks, weekIdFromDate } from "../indexer/index.mjs";
+import { excludedAccounts, processBlocks, weekIdFromDate } from "../indexer/index.mjs";
 
 const RAW = "https://raw.githubusercontent.com/hdev-core/hive-runner/main";
 const NODES = ["https://api.hive.blog", "https://api.deathwing.me", "https://api.openhive.network", "https://techcoderx.com"];
@@ -70,8 +72,9 @@ const hours = (s) => (s / 3600).toFixed(1);
 
 // board  = data/leaderboard.json, state = indexer/state.json, head = chain head block number (or null),
 // ops    = recent score ops of the watched accounts, as { account, block, ts, payload } (or null),
+// excluded = the accounts kept off the leaderboard on purpose, as a Set,
 // now    = Unix seconds. Returns { status: "ok" | "silent" | "unreadable", problems: [], notes: [] }.
-export function assess({ board, state, head, ops, now, staleHours = 36, watched = [], unreadAccounts = [] }) {
+export function assess({ board, state, head, ops, now, staleHours = 36, watched = [], unreadAccounts = [], excluded = new Set() }) {
   const problems = [], notes = [];
   if (!board || typeof board.updated !== "number" || typeof board.contests !== "object" || board.contests === null ||
       !state || !Number.isFinite(state.lastBlock) || typeof state.weeks !== "object" || state.weeks === null) {
@@ -95,11 +98,12 @@ export function assess({ board, state, head, ops, now, staleHours = 36, watched 
   // 3. missed: did every score the indexer should have kept reach the leaderboard?
   if (ops == null) notes.push("could not read account histories from any Hive node, so 'missed' was not checked");
   else {
+    if (excluded.size) notes.push(`${excluded.size} excluded account(s) not checked`);
     const kept = Object.keys(state.weeks).sort();
     const oldestKept = kept.length >= KEEP_WEEKS ? kept[0] : null;   // older weeks were pruned on purpose
     const missed = [], unpublished = [];
     let recorded = 0, notScanned = 0, rejected = 0;
-    for (const op of replay(ops.filter((o) => o.ts <= now))) {
+    for (const op of replay(ops.filter((o) => o.ts <= now && !excluded.has(o.account)))) {
       if (op.ts < now - LOOKBACK_S) continue;
       if (!op.accepted) { rejected++; continue; }                     // the indexer drops it on purpose
       if (op.block > state.lastBlock) { notScanned++; continue; }     // the next run will reach it
@@ -165,10 +169,10 @@ export function replay(ops) {
 }
 
 // The players to verify: HIVE_RUNNER_WATCH_ACCOUNTS first, then everyone the indexer knows, newest first.
-export function watchList(state, extra = []) {
+export function watchList(state, extra = [], excluded = new Set()) {
   const known = Object.values(state?.weeks ?? {}).flatMap((w) => Object.entries(w ?? {}).map(([account, s]) => [account, s?.ts ?? 0]));
   known.sort((a, b) => b[1] - a[1]);
-  return [...new Set([...extra, ...known.map(([a]) => a)])].filter((a) => /^[a-z][a-z0-9.-]{2,15}$/.test(a)).slice(0, MAX_ACCOUNTS);
+  return [...new Set([...extra, ...known.map(([a]) => a)])].filter((a) => /^[a-z][a-z0-9.-]{2,15}$/.test(a) && !excluded.has(a)).slice(0, MAX_ACCOUNTS);
 }
 
 // --- reading the public data -----------------------------------------------------------------------
@@ -235,23 +239,24 @@ async function main() {
 
   const dataUrl = env.HIVE_RUNNER_DATA_URL || `${RAW}/data/leaderboard.json`;
   const stateUrl = env.HIVE_RUNNER_STATE_URL || `${RAW}/indexer/state.json`;
-  const readBoth = async () => {
-    try { return await Promise.all([load(dataUrl), load(stateUrl)]); } catch (e) {
+  const excludedUrl = env.HIVE_RUNNER_EXCLUDED_URL || `${RAW}/indexer/excluded.json`;
+  const readFiles = async () => {
+    try { return await Promise.all([load(dataUrl), load(stateUrl), load(excludedUrl).then(excludedAccounts)]); } catch (e) {
       console.log(`Leaderboard watch, ${stamp}: COULD NOT CHECK\n  could not read the leaderboard files: ${e.message}`);
       process.exit(2);
     }
   };
-  let [board, state] = await readBoth();
+  let [board, state, excluded] = await readFiles();
   const head = await rpc(nodes, "condenser_api.get_dynamic_global_properties", []).then((r) => r?.head_block_number ?? null, () => null);
-  const watched = watchList(state, extra);
+  const watched = watchList(state, extra, excluded);
   const { ops, unread } = await recentScores(nodes, watched);
-  let r = assess({ board, state, head, ops, now, staleHours, watched, unreadAccounts: unread });
-  // Both files come from one commit, but raw.githubusercontent.com caches each for up to 5 minutes, so
-  // just after a publish one can be newer than the other. Before saying "unpublished", read both again.
+  let r = assess({ board, state, head, ops, now, staleHours, watched, unreadAccounts: unread, excluded });
+  // raw.githubusercontent.com caches each file for up to 5 minutes, so just after a publish one can be
+  // newer than the others. Before saying "unpublished", read them again.
   if (r.problems.some((p) => p.startsWith("unpublished:")) && [dataUrl, stateUrl].some((u) => /^https?:\/\//.test(u))) {
     await new Promise((res) => setTimeout(res, REREAD_MS));
-    [board, state] = await readBoth();
-    r = assess({ board, state, head, ops, now, staleHours, watched, unreadAccounts: unread });
+    [board, state, excluded] = await readFiles();
+    r = assess({ board, state, head, ops, now, staleHours, watched, unreadAccounts: unread, excluded });
   }
 
   if (r.status === "ok" && quiet) process.exit(0);

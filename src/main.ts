@@ -168,6 +168,7 @@ function renderContest() {
     pending = null;
   }
   const all = boardTab === "all";
+  contestEl.classList.toggle("all", all);
   const rows = all ? leaderboard?.allTime ?? [] : weekRows;
   if (all && pending && published(rows)) pending = null; // good for this week, but not a new all-time best
   for (const [tab, btn] of Object.entries(boardTabs)) {

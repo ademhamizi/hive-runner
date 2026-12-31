@@ -210,6 +210,7 @@ src/
   contest.ts              contest config + ISO-week/countdown helpers
 indexer/
   index.mjs               block-streaming score indexer (runs in CI)
+  excluded.json           accounts kept off the leaderboard (see docs/operations.md)
   state.json              checkpoint + best score per week and all time (committed by CI)
 data/leaderboard.json     public standings (committed by CI, fetched by the client)
 public/                   static files copied as-is into the site (og-image.png, favicons)
