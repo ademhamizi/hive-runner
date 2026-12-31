@@ -78,7 +78,12 @@
       .intro-begin:hover { filter: brightness(1.08); }
       @keyframes introRise { from { opacity: 0; transform: translateY(16px) scale(.975); } to { opacity: 1; transform: none; } }
       @keyframes introGlow { 0%,100% { filter: drop-shadow(0 0 9px #e3133766); } 50% { filter: drop-shadow(0 0 22px #e31337cc); } }
-      .hint { font-size: 11px; color: #7a7a92; margin: 2px 0 0; }
+      /* How to play, on the ground strip under the track: on screen wherever the game is (below the cards
+         it was off a landscape phone's screen), and never over an obstacle. Taps go through it. */
+      .hint { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 10; margin: 0;
+        width: min(100%, calc(var(--stage-h) * 4 / 3)); padding: 0 8px; box-sizing: border-box; pointer-events: none;
+        text-align: center; white-space: pre-line; font-size: 11px; line-height: 1.45; color: #e8e8f0; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
+      .hint::first-line { font-weight: 700; color: #fff; }
       #stage-host { position: relative; flex: 0 0 auto; width: 100%; display: flex;
         align-items: center; justify-content: center; }
       /* The 640px cap here was the world's LOGICAL width, so on anything wider than a
@@ -114,8 +119,8 @@
         #wardrobe   { grid-column: 2; grid-row: 7; }
         #achievements { grid-column: 2; grid-row: 8; }
         #contest    { grid-column: 2; grid-row: 9; }
-        .hint       { grid-column: 1 / -1; grid-row: 10; text-align: center; }
-        #panel      { grid-column: 2; grid-row: 11; }
+        .hint       { font-size: 14px; }
+        #panel      { grid-column: 2; grid-row: 10; }
         /* the sidebar fills its column rather than sitting at a centred content width */
         .hive-bar, .ctrl-row, .mode-row, #quests, #wardrobe, #achievements, #contest {
           width: 100%; max-width: none; box-sizing: border-box; margin: 0; }
@@ -128,7 +133,7 @@
       @media (orientation: landscape) and (max-height: 520px) {
         body.playing { --stage-h: calc(100dvh - 58px); }
         body.playing h1, body.playing .sub, body.playing .hive-bar, body.playing .mode-row,
-        body.playing #quests, body.playing #wardrobe, body.playing #achievements, body.playing #contest, body.playing .hint { display: none; }
+        body.playing #quests, body.playing #wardrobe, body.playing #achievements, body.playing #contest { display: none; }
         body.playing #app { padding-top: 4px; gap: 4px; }
       }
       #playagain { position: absolute; left: 50%; top: 60%; transform: translate(-50%, -50%);
@@ -418,6 +423,7 @@
       </div>
       <div id="stage-host">
         <button id="playagain">↻ Play again</button>
+        <p class="hint" id="hint"></p>
         <!-- collected post: sits on the game's sky, under the HUD, so it never covers the page controls -->
         <!-- game over: the run report (rendered by src/report/runReport.ts) -->
         <div id="run-report" role="dialog" aria-modal="true" aria-label="Run report" tabindex="-1"></div>
@@ -481,7 +487,6 @@
           <div id="contest-note"></div>
         </div>
       </div>
-      <p class="hint" id="hint"></p>
       <div id="panel">
         <h2>Hive energy (live)</h2>
         <div class="row"><span class="muted">RC / mana baseline</span><b id="v-baseline">—</b></div>

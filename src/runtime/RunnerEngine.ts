@@ -674,19 +674,21 @@ export class RunnerEngine {
     this.obstacles.push({ gfx, vx: -this.currentScrollSpeed(), kind: "pickup", value: 20, w: r * 2, h: r * 2, special: true, post });
   }
 
-  // floating "+points" so it's clear you earn game points (not the labeled HIVE amount)
-  private floatPoints(x: number, y: number, text: string) {
-    const t = new Text({ text, style: { fontFamily: "system-ui", fontSize: 18, fontWeight: "800", fill: 0x8dff9e, stroke: { color: 0x0a2010, width: 3 } } });
+  // floating "+points" so it's clear you earn game points (not the labeled HIVE amount).
+  // Ordinary coins come often: theirs is smaller, paler and gone sooner than a block's or a whale's.
+  private floatPoints(x: number, y: number, text: string, small = false) {
+    const t = new Text({ text, style: { fontFamily: "system-ui", fontSize: small ? 13 : 18, fontWeight: "800", fill: small ? 0xd8f5dd : 0x8dff9e, stroke: { color: 0x0a2010, width: 3 } } });
     t.anchor.set(0.5); t.position.set(x, y);
     this.hud.addChild(t);
-    let life = 750;
+    const span = small ? 450 : 750;
+    let life = span;
     const tick = (d: { deltaMS: number }) => {
       // the engine may be destroyed (Play Again / level change / game over) mid-animation,
       // which destroys `t`; bail before touching its now-null transform
       if (t.destroyed) { this.app.ticker.remove(tick); return; }
       life -= d.deltaMS;
       t.y -= 0.6 * (d.deltaMS / 16.667);
-      t.alpha = Math.max(0, life / 750);
+      t.alpha = Math.max(0, life / span);
       if (life <= 0) { this.app.ticker.remove(tick); t.destroy(); }
     };
     this.app.ticker.add(tick);
@@ -834,7 +836,7 @@ export class RunnerEngine {
         sound.heart();
       } else {
         const mult = this.scoreMultiplier * this.perkScoreMult * this.perkCoinMult; // perks apply in Free-play only
-        const gained = Math.round(o.value * mult);
+        const before = this.state.score;
         this.scoreExact += o.value * mult;
         const p = this.tally.points;
         if (o.chime?.kind === "block") p.blocks += o.value * mult;
@@ -842,8 +844,9 @@ export class RunnerEngine {
         else if (o.post) p.posts += o.value * mult;
         else p.coins += o.value * mult;
         this.state.score = Math.floor(this.scoreExact);
+        const gained = this.state.score - before; // what the score really went up by, boosts included
         this.flash(0x6cff8a);
-        if (o.special) this.floatPoints(o.gfx.position.x, o.gfx.position.y, `+${gained}`);
+        this.floatPoints(o.gfx.position.x, o.gfx.position.y, `+${gained}`, !o.special);
         if (o.post) this.onPost?.(o.post, gained);
         if (o.chime?.kind === "block") sound.blockCoin(o.chime.ops);
         else if (o.chime?.kind === "whale") sound.whale();
