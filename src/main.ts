@@ -296,11 +296,28 @@ function showToast(msg: string) {
 }
 
 // --- story intro (Keepers of the Chain) — skippable, shown once, replayable via 📖 Story ----
-const introEl = $("intro");
-const showIntro = () => { introEl.style.display = "flex"; };
-const hideIntro = () => { introEl.style.display = "none"; localStorage.setItem("hiverunner_intro", "1"); };
+// A native modal: focus moves in and back, Esc closes it, and the page behind it is inert.
+const introEl = $("intro") as HTMLDialogElement;
+let storyPaused = false; // the story paused this run, so closing it resumes; a run the player paused stays paused
+const showIntro = () => {
+  if (introEl.open) return;
+  // Reopened before the last close event arrived: the run is still paused by the story, so keep the flag.
+  if (started && !paused && !lastGameOver) { storyPaused = true; togglePause(); }
+  introEl.showModal();
+};
+const hideIntro = () => introEl.close();
+introEl.addEventListener("close", () => {
+  if (introEl.open) return; // already reopened: this event belongs to the earlier close
+  if (storyPaused) { storyPaused = false; togglePause(); }
+  try { localStorage.setItem("hiverunner_intro", "1"); } catch { /* storage full or blocked: the story shows again next time */ }
+});
+// The engine and this page listen for keys on window, which a modal doesn't stop. Catch them first, so
+// nothing jumps (or mutes) behind the story; what the keys do in the card itself still works.
+for (const type of ["keydown", "keyup"]) addEventListener(type, (e) => { if (introEl.open) e.stopPropagation(); }, true);
 $("intro-begin").addEventListener("click", hideIntro);
 $("story-btn").addEventListener("click", showIntro);
+// Enter held on "Begin delivery" closes the story, focus returns here, and the key repeat would reopen it.
+$("story-btn").addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); });
 if (!localStorage.getItem("hiverunner_intro") || new URLSearchParams(location.search).get("intro") === "1") showIntro();
 
 // Post-coin pickup → a card with the real post: who wrote it, what it says, how it's doing on
