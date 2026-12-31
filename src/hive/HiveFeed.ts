@@ -18,7 +18,7 @@ export interface BlockInfo {
   posts: number;
   votes: number;
   customJsons: number;
-  topTransfer?: { amount: number; symbol: string; from: string };
+  topTransfer?: { amount: number; symbol: string; from: string; trx: string }; // from and trx: "" when not usable
 }
 
 export class HiveFeed {
@@ -88,11 +88,10 @@ export class HiveFeed {
   }
 
   private parse(num: number, block: any): BlockInfo {
-    // a Hive account name is at most 16 characters: anything else is not drawn on a coin
-    const witness = typeof block?.witness === "string" && /^[a-z0-9.-]{3,16}$/.test(block.witness) ? block.witness : "";
+    const witness = accountName(block?.witness);
     const info: BlockInfo = { num, witness, opCount: 0, transfers: 0, posts: 0, votes: 0, customJsons: 0 };
     const txs = block?.transactions ?? [];
-    for (const tx of txs) {
+    for (const [i, tx] of txs.entries()) {
       for (const rawOp of tx.operations ?? []) {
         const { type, value } = normalizeOp(rawOp);
         info.opCount++;
@@ -100,7 +99,8 @@ export class HiveFeed {
           info.transfers++;
           const a = parseAsset(value.amount);
           if (!info.topTransfer || a.amount > info.topTransfer.amount) {
-            info.topTransfer = { amount: a.amount, symbol: a.symbol, from: value.from };
+            const id = block.transaction_ids?.[i];
+            info.topTransfer = { amount: a.amount, symbol: a.symbol, from: accountName(value.from), trx: /^[0-9a-f]{40}$/.test(id) ? id : "" };
           }
         } else if (type === "comment") {
           if (value.parent_author === "" || value.parent_author == null) info.posts++;
@@ -123,6 +123,9 @@ export class HiveFeed {
   }
 }
 
+// a Hive account name is at most 16 characters: anything else is not shown
+const accountName = (v: unknown) => (typeof v === "string" && /^[a-z0-9.-]{3,16}$/.test(v) ? v : "");
+
 // handle both appbase ({type:"transfer_operation", value:{...}}) and legacy ([ "transfer", {...} ])
 function normalizeOp(op: any): { type: string; value: any } {
   if (Array.isArray(op)) return { type: op[0], value: op[1] };
@@ -138,7 +141,7 @@ function parseAsset(a: any): { amount: number; symbol: string } {
   if (a && a.amount !== undefined) {
     const amount = Number(a.amount) / Math.pow(10, a.precision ?? 3);
     const symbol = a.nai === "@@000000013" ? "HBD" : a.nai === "@@000000021" ? "HIVE" : "?";
-    return { amount, symbol };
+    return { amount: Number.isFinite(amount) ? amount : 0, symbol };
   }
   return { amount: 0, symbol: "?" };
 }

@@ -1,4 +1,6 @@
 // Shared runtime state shape reported by every archetype engine.
+import type { BlockInfo } from "../hive/HiveFeed.ts";
+
 export interface EngineState {
   score: number;
   lives: number;
@@ -18,8 +20,18 @@ export interface RunTally {
   lastBlock: number;
   ops: number;         // operations those blocks carried
   witnesses: number;   // distinct witnesses who produced them
+  busiest?: { block: number; ops: number };  // the block with the most operations (none if every block was empty)
+  topTransfer?: { block: number; amount: number; symbol: string; from: string; trx: string }; // the biggest one sent
 }
 
 export function emptyTally(): RunTally {
   return { points: { time: 0, coins: 0, blocks: 0, posts: 0, whales: 0 }, blocks: 0, firstBlock: 0, lastBlock: 0, ops: 0, witnesses: 0 };
+}
+
+/** Keep the run's busiest block and biggest transfer; on a tie the first one stays. Transfers are compared by
+ *  their number, HIVE and HBD alike, the same way the feed picks a block's whale coin. */
+export function keepBiggest(t: RunTally, b: BlockInfo) {
+  if (b.opCount > (t.busiest?.ops ?? 0)) t.busiest = { block: b.num, ops: b.opCount };
+  const tt = b.topTransfer;
+  if (tt && (tt.symbol === "HIVE" || tt.symbol === "HBD") && tt.amount > (t.topTransfer?.amount ?? 0)) t.topTransfer = { block: b.num, ...tt };
 }

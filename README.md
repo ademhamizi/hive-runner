@@ -68,8 +68,8 @@ scheduled GitHub Action that indexes scores. No gambling — every reward is ski
   pauses while you read. The card stays 8 s, and its countdown stops while you point at it or focus it.
 - **Keyboard-friendly**: every control shows a clear focus ring.
 - **Run report** at game over: the score **split by where it came from** (distance, block coins, posts,
-  whale coins, coins), **the real chain you carried** (block range linked to a block explorer, operations,
-  witnesses), **the posts you found**, your level name, XP and personal best, and what to do next (play
+  whale coins, coins), **the real chain you carried** (operations, witnesses, and block explorer
+  links for its first block, its biggest block and its biggest transfer), **the posts you found**, your level name, XP and personal best, and what to do next (play
   again with Enter, or enter the weekly contest). A full-screen sheet on phones.
 - **📚 Saved posts**: every post you collect is saved (in this browser) to read after the run. A small
   **📚 N saved** button (beside the mode switch, and in the run report) opens them; each is marked read
