@@ -6,7 +6,8 @@ import { applyHooks } from "./runtime/hooks.ts";
 import { createEngine, type ArchetypeEngine } from "./runtime/createEngine.ts";
 import { levelArc, type RaceGhost } from "./runtime/RunnerEngine.ts";
 import type { EngineState } from "./runtime/FallingEngine.ts";
-import { HiveFeed } from "./hive/HiveFeed.ts";
+import { HiveFeed, type BlockInfo } from "./hive/HiveFeed.ts";
+import { blockReceipt } from "./hive/receipt.ts";
 import { PostFeed, type HivePost } from "./hive/PostFeed.ts";
 import { getGhosts, getCommunities, getCommunityRacers } from "./hive/HiveSocial.ts";
 import { postScore, login, hasKeychain } from "./hive/HiveAuth.ts";
@@ -429,6 +430,21 @@ $("story-btn").addEventListener("click", showIntro);
 // Enter held on "Begin delivery" closes the story, focus returns here, and the key repeat would reopen it.
 $("story-btn").addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); });
 if (!localStorage.getItem("hiverunner_intro") || new URLSearchParams(location.search).get("intro") === "1") showIntro();
+
+// Block-coin pickup → a receipt for that real block. It takes the hint's place on the ground strip for a
+// moment: nothing on the track ever crosses it, and the post card (in the sky) can't cover it.
+const receiptEl = $("receipt");
+const RECEIPT_MS = 2500;
+let receiptTimer = 0;
+const hideReceipt = () => { clearTimeout(receiptTimer); receiptEl.classList.remove("show"); };
+function showReceipt(info: BlockInfo) {
+  const text = blockReceipt(info);
+  if (!text) return;
+  receiptEl.textContent = text;
+  receiptEl.classList.add("show");
+  clearTimeout(receiptTimer);
+  receiptTimer = window.setTimeout(hideReceipt, RECEIPT_MS);
+}
 
 // Post-coin pickup → a card with the real post: who wrote it, what it says, how it's doing on
 // Hive, and what grabbing it gave you. Open it with a click, a tap or Enter; Esc or ✕ dismisses.
@@ -956,6 +972,7 @@ function start(autostart = false) {
   if (autostart) sound.startMusic(); else sound.stopMusic();
   postCoinsThisRun = 0;
   runPosts = [];
+  hideReceipt();
   hideReport();
   if (autostart) markRunStart(); else runStart = null;
   updatePostBtn();
@@ -963,7 +980,7 @@ function start(autostart = false) {
   $("game-title").textContent = currentSpec.meta.title;
   $("archetype-label").textContent = currentSpec.meta.archetype;
   $("hint").textContent = currentSpec.meta.archetype === "runner"
-    ? "Tap, Space or ↑ to jump the congestion · grab credits · never drop the block"
+    ? "Tap for a hop · hold for the full jump\ntouch, Space or ↑ · grab credits · never drop the block"
     : "Move with pointer or ← → keys";
   app.renderer.background.color = parseBg(currentSpec.world.palette?.[2]) ?? 0x101018;
 
@@ -987,7 +1004,7 @@ function start(autostart = false) {
   vBasket.textContent = `×${applied.basketWidthFactor}`;
   vScoreMult.textContent = `×${applied.scoreMultiplier}`;
 
-  engine = createEngine(app, applied.effectiveSpec, applied.bonusLives, applied.scoreMultiplier, onState, hiveFeed, postFeed, showPostCard, resolveCosmetics(), computeGhosts(), onGhostPass, onRaceWon, mode === "free");
+  engine = createEngine(app, applied.effectiveSpec, applied.bonusLives, applied.scoreMultiplier, onState, hiveFeed, postFeed, showPostCard, resolveCosmetics(), computeGhosts(), onGhostPass, onRaceWon, mode === "free", showReceipt);
   engine.mount();
 
   setOverlay(autostart ? "none" : "start"); // show "▶ Start" over the ready scene

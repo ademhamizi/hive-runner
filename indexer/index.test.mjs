@@ -37,15 +37,52 @@ test("rejects forged scores that used to pass", () => {
     { score: "0x7A120", durationMs: 1_665_000, level: 20, startBlock: N0 - 600 }, // string coerced to 500000
     { score: [500_000], durationMs: 1_665_000, level: 20, startBlock: N0 - 600 }, // array coerced to 500000
     { score: 2_000, durationMs: 1_000, level: 1, startBlock: N0 - 1 },           // 2000 points in one second
-    { score: 5_000, level: 20, durationMs: 8_000, startBlock: N0 - 10 },         // level 20 in 8 seconds
+    { score: 1_000, level: 20, durationMs: 8_000, startBlock: N0 - 10 },         // level 20 in 8 seconds
+    { score: 100_000, level: 1, durationMs: 1_800_000, startBlock: N0 - 700 },   // 30 minutes without leaving level 1
     { score: -5, level: 1, durationMs: 1_000, startBlock: N0 - 1 },
   ];
   for (const p of forged) assert.equal(plausibleScore({ action: "score", ...p }, ctx), false, JSON.stringify(p));
 });
 
+// A run of `sec` seconds that was posted right after it ended.
+const runOf = (sec, level, score) => ({ action: "score", score, level, durationMs: sec * 1000, startBlock: N0 - Math.ceil(sec / 3) });
+const reason = (...run) => checkScore(runOf(...run), ctx).reason;
+
+test("the score limit is 210 points a second plus 600", () => {
+  for (const [sec, level] of [[30, 2], [120, 6], [600, 15], [1800, 28]]) {
+    const limit = 210 * sec + 600;
+    assert.equal(reason(sec, level, limit - 1), undefined);
+    assert.equal(reason(sec, level, limit), undefined);
+    assert.match(reason(sec, level, limit + 1), sec === 1800 ? /out of range/ : /too high for time survived/); // the hard cap is the longest run's limit
+  }
+});
+
+test("a perfect run on the busiest blocks of 2026, with the x2 boost, is accepted", () => {
+  // [seconds, level, score] with every coin caught, played in the real engine on real blocks (docs/anti-cheat.md)
+  for (const run of [[30, 2, 6_469], [60, 4, 12_844], [120, 6, 25_453], [300, 10, 62_998], [600, 15, 125_119]]) assert.equal(reason(...run), undefined, `${run[0]} s`);
+});
+
+test("the level must fit the time survived, both ways", () => {
+  for (let level = 1; level <= 28; level++) {
+    const from = minTimeForLevel(level), to = Math.min(minTimeForLevel(level + 1), 1800); // when the engine shows this level
+    for (const sec of [from, (from + to) / 2, to]) assert.equal(reason(sec, level, 100), undefined, `level ${level} at ${sec} s`);
+  }
+  // level 10 starts at 270 s and ends at 320 s: from 10% and 2 s before to 10% and 2 s after
+  assert.equal(reason(241, 10, 100), undefined);
+  assert.match(reason(240.99, 10, 100), /level too high/);
+  assert.equal(reason(354, 10, 100), undefined);
+  assert.match(reason(354.01, 10, 100), /level too low/);
+});
+
+test("the one real score on the board is still accepted", () => {
+  const real = { app: "hive-runner/0.4", action: "score", game: "Hive Runner", community: "", score: 4299, contest: "2026-W42", level: 5,
+                 durationMs: 118795, postCoins: 6, startTs: 1792010245, startBlock: 110776222, nonce: "mv8kph06-m4crl3v2", ts: 1792010372 };
+  assert.equal(checkScore(real, { blockNum: 110776270, blockTs: 1792010385 }).ok, true);
+});
+
 test("a long run cannot be claimed without the time having passed", () => {
   // 27-minute run "started" 10 blocks (30 s) ago
-  const p = { ...legit, score: 400_000, level: 20, durationMs: 1_620_000, startBlock: N0 - 10 };
+  const p = { ...legit, score: 300_000, level: 26, durationMs: 1_620_000, startBlock: N0 - 10 };
   assert.match(checkScore(p, ctx).reason, /longer than the time since it started/);
   // start block in the future
   assert.equal(plausibleScore({ ...legit, startBlock: N0 + 5 }, ctx), false);
@@ -83,7 +120,7 @@ test("rejects a run that overlaps the account's previous run", () => {
   const n = processBlocks(state, [
     block(N0, T0, [scoreOp("mallory", legit)]),
     // posted 30 s later, but claims to have started 5 minutes earlier — while the first run was live
-    block(N0 + 10, T0 + 30, [scoreOp("mallory", { ...legit, score: 60_000, level: 8, durationMs: 290_000, startBlock: N0 - 90 })]),
+    block(N0 + 10, T0 + 30, [scoreOp("mallory", { ...legit, score: 50_000, level: 10, durationMs: 290_000, startBlock: N0 - 90 })]),
   ]);
   assert.equal(n, 1);
   assert.equal(state.weeks[weekIdFromDate(new Date(T0 * 1000))].mallory.score, 3200);
