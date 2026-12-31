@@ -53,7 +53,7 @@ scheduled GitHub Action that indexes scores. No gambling — every reward is ski
 ### ⛓️ Live on-chain integration (read-only, no auth)
 - **Live block feed** — polls the Hive head block every 3s, parses its real operations, and turns each
   new block into an in-game event: a screen pulse + a **block coin** whose size scales with the block's
-  op count.
+  op count. Collecting one shows its receipt under the track: `Block #112,144,098 · @good-karma · 212 ops`.
 - **Witness avatars** — each block coin shows the **block producer's profile picture** (routed through a
   CORS image proxy for WebGL) and handle.
 - **Whale coins** — a real large transfer (≥100 HIVE/HBD) spawns a golden coin labeled with the amount
@@ -203,6 +203,7 @@ src/
   activity/mockActivity.ts  hybrid energy formula (+ guest/dev fallback inputs)
   hive/
     HiveFeed.ts           live head-block poller + op parser
+    receipt.ts            the text shown when a block coin is collected
     PostFeed.ts           real-post stream (firehose / your feed) for billboards + post-coins
     HiveSocial.ts         follows / community members → rival pool; communities → teams
     HiveEnergy.ts         real energy reads (RC/mana, 24h ops, Actifit steps)

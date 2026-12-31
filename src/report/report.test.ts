@@ -3,6 +3,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { breakdown, needsSheet } from "./runReport.ts";
 import { clearReadingList, getReadingList, markRead, postUrl, removePost, savePost } from "./readingList.ts";
+import { blockReceipt } from "../hive/receipt.ts";
 import type { RunTally } from "../runtime/engineState.ts";
 
 const tally = (points: Partial<RunTally["points"]>) =>
@@ -90,4 +91,23 @@ test("saved list: a storage that refuses to write says so instead of throwing", 
 
 test("postUrl: a hostile permlink stays inside the path", () => {
   assert.equal(postUrl({ author: "abc", permlink: "javascript:alert(1)/../x" }), "https://peakd.com/@abc/javascript%3Aalert(1)%2F..%2Fx");
+});
+
+test("block receipt: the block, its witness and its operations", () => {
+  const n = (112144098).toLocaleString();
+  assert.equal(blockReceipt({ num: 112144098, witness: "good-karma", opCount: 212 }), `Block #${n} · @good-karma · 212 ops`);
+  assert.equal(blockReceipt({ num: 112144098, witness: "good-karma", opCount: 1 }), `Block #${n} · @good-karma · 1 op`);
+});
+
+test("block receipt: what is missing is left out, never shown as 0 or blank", () => {
+  const n = (112144098).toLocaleString();
+  assert.equal(blockReceipt({ num: 112144098, witness: "", opCount: 212 }), `Block #${n} · 212 ops`);
+  assert.equal(blockReceipt({ num: 112144098, witness: "good-karma", opCount: 0 }), `Block #${n} · @good-karma`);
+  assert.equal(blockReceipt({ num: 112144098, witness: "", opCount: 0 }), `Block #${n}`);
+  for (const num of [0, -1, 1.5, NaN, Infinity]) assert.equal(blockReceipt({ num, witness: "good-karma", opCount: 5 }), "");
+});
+
+test("block receipt: a long name is cut, so the receipt always fits", () => {
+  const long = blockReceipt({ num: 999999999, witness: "a".repeat(500), opCount: 99999 });
+  assert.ok(long.includes(`@${"a".repeat(16)} `) && long.length <= 52, long);
 });

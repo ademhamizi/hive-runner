@@ -78,6 +78,12 @@
       .hint { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 10; margin: 0;
         width: min(100%, calc(var(--stage-h) * 4 / 3)); padding: 0 8px; box-sizing: border-box; pointer-events: none;
         text-align: center; white-space: pre-line; font-size: 11px; line-height: 1.45; color: #e8e8f0; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
+      /* a collected block coin's receipt, in the hint's place while it shows */
+      #receipt { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 10; margin: 0; width: max-content; max-width: calc(100% - 16px);
+        box-sizing: border-box; padding: 4px 10px; border-radius: 999px; pointer-events: none; visibility: hidden; opacity: 0; transition: opacity .15s;
+        font-size: clamp(10px, 3.1vw, 12px); font-weight: 700; line-height: 1.45; text-align: center; color: #cfe2ff; background: #0f1a33e6; border: 1px solid #5a9bff; }
+      #receipt.show { visibility: visible; opacity: 1; }
+      #receipt.show + .hint { visibility: hidden; }
       .hint::first-line { font-weight: 700; color: #fff; }
       #stage-host { position: relative; flex: 0 0 auto; width: 100%; display: flex;
         align-items: center; justify-content: center; }
@@ -110,7 +116,7 @@
         #quests     { grid-column: 2; grid-row: 6; }
         #wardrobe   { grid-column: 2; grid-row: 7; }
         #contest    { grid-column: 2; grid-row: 8; }
-        .hint       { font-size: 14px; }
+        .hint, #receipt { font-size: 14px; }
         #panel      { grid-column: 2; grid-row: 10; }
         /* the sidebar fills its column rather than sitting at a centred content width */
         .hive-bar, .ctrl-row, .mode-row, #quests, #wardrobe, #contest {
@@ -385,6 +391,7 @@
       </div>
       <div id="stage-host">
         <button id="playagain">↻ Play again</button>
+        <p id="receipt"></p>
         <p class="hint" id="hint"></p>
         <!-- collected post: sits on the game's sky, under the HUD, so it never covers the page controls -->
         <!-- game over: the run report (rendered by src/report/runReport.ts) -->
