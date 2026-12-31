@@ -43,8 +43,11 @@
       .brandline { display: flex; align-items: center; justify-content: center; gap: 8px; }
       .brandmark svg { width: 19px; height: 17px; display: block; fill: #e31337; filter: drop-shadow(0 0 6px #e3133777); }
       /* story intro overlay — branded */
-      .intro-back { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 12px;
+      .intro-back { position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; border: 0;
+        box-sizing: border-box; align-items: center; justify-content: center; padding: 12px;
         background: radial-gradient(ellipse at 50% 28%, rgba(60,12,26,0.82), rgba(6,7,15,0.97)); }
+      .intro-back[open] { display: flex; }
+      .intro-card:focus { outline: none; }
       .intro-card { position: relative; overflow-x: hidden; overflow-y: auto; max-height: calc(100dvh - 24px); box-sizing: border-box;
         max-width: 472px; text-align: center; padding: 30px 30px 26px;
         border: 1px solid #4a2a3c; border-radius: 18px;
@@ -109,11 +112,12 @@
         .mode-row   { grid-column: 2; grid-row: 5; flex-wrap: wrap; }
         #quests     { grid-column: 2; grid-row: 6; }
         #wardrobe   { grid-column: 2; grid-row: 7; }
-        #contest    { grid-column: 2; grid-row: 8; }
+        #achievements { grid-column: 2; grid-row: 8; }
+        #contest    { grid-column: 2; grid-row: 9; }
         .hint       { grid-column: 1 / -1; grid-row: 10; text-align: center; }
         #panel      { grid-column: 2; grid-row: 11; }
         /* the sidebar fills its column rather than sitting at a centred content width */
-        .hive-bar, .ctrl-row, .mode-row, #quests, #wardrobe, #contest {
+        .hive-bar, .ctrl-row, .mode-row, #quests, #wardrobe, #achievements, #contest {
           width: 100%; max-width: none; box-sizing: border-box; margin: 0; }
         /* the cards can breathe now that they are not competing with the stage for height */
         #wardrobe-grid { max-height: 320px; }
@@ -124,7 +128,7 @@
       @media (orientation: landscape) and (max-height: 520px) {
         body.playing { --stage-h: calc(100dvh - 58px); }
         body.playing h1, body.playing .sub, body.playing .hive-bar, body.playing .mode-row,
-        body.playing #quests, body.playing #wardrobe, body.playing #contest, body.playing .hint { display: none; }
+        body.playing #quests, body.playing #wardrobe, body.playing #achievements, body.playing #contest, body.playing .hint { display: none; }
         body.playing #app { padding-top: 4px; gap: 4px; }
       }
       #playagain { position: absolute; left: 50%; top: 60%; transform: translate(-50%, -50%);
@@ -162,8 +166,35 @@
       /* toasts sit above the run report's phone sheet (z-index 60): unlocks fire exactly when it opens */
       #toast { z-index: 70; }
       #toast.show { opacity: 1; }
+      /* achievement unlocks get their own toast, so the game-over toasts (quests, level-ups) can't hide them */
+      #ach-toast { position: fixed; left: 50%; transform: translateX(-50%); top: 58px; background: #2a2110; color: #ffd76a; border: 1px solid #a8862a; padding: 9px 16px; border-radius: 10px; font-size: 13px; font-weight: 700; z-index: 70; opacity: 0; pointer-events: none; transition: opacity .3s; max-width: 90vw; text-align: center; }
+      #ach-toast.show { opacity: 1; }
+      /* achievements: same card as quests; the header is a real button, so it opens by keyboard too */
+      #achievements { width: min(460px, 94vw); background: #14141f; border: 1px solid #262633; border-radius: 10px; font-size: 12px; }
+      #achievements-toggle { width: 100%; background: none; border: 0; border-radius: 10px; color: inherit; font: inherit; text-align: left; }
+      #achievements .contest-head b { color: #ffb86b; }
+      #achievements-caret { color: #7a7a92; transition: transform .15s; }
+      #achievements.open #achievements-caret { transform: rotate(90deg); }
+      #achievements-body { display: none; padding: 4px 10px 10px; }
+      #achievements.open #achievements-body { display: block; }
+      #achievements-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+      .ach { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; row-gap: 3px; }
+      .ach .aicon { grid-row: span 2; font-size: 16px; text-align: center; }
+      .ach.locked .aicon { filter: grayscale(1); opacity: .55; }
+      .ach .atext { overflow-wrap: anywhere; }
+      .ach .atitle { font-weight: 700; color: #e8e8f0; }
+      .ach.unlocked .atitle { color: #8dff9e; }
+      .ach .adesc { color: #8a8aa0; }
+      .ach .anum { color: #9a9ab0; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .ach .abar { grid-column: 2 / -1; height: 6px; background: #23233a; border-radius: 4px; overflow: hidden; }
+      .ach .afill { display: block; height: 100%; background: #4aa3ff; }
+      .ach.unlocked .afill { background: #2ecc71; }
+      #achievements-note { margin-top: 8px; }
       /* the report's sheet starts with the score, right where toasts go: put them above its buttons instead */
       body.report-sheet #toast { top: auto; bottom: calc(var(--rr-foot, 64px) + 10px); }
+      /* the badge toast goes above that one; beside the report's window, under it and clear of its ✕ */
+      body.report-sheet #ach-toast { top: auto; bottom: calc(var(--rr-foot, 64px) + 72px); }
+      body:not(.report-sheet):has(#run-report.show) #ach-toast { top: auto; bottom: 6px; }
       /* post-coin pickup: a card with the real post (who, what, how it's doing, what it gave you).
          Open it with a click, a tap or Enter; the bar along the bottom shows how long it stays,
          and stops while you point at it or focus it. Purple matches the post-coins. */
@@ -423,6 +454,18 @@
           <div id="wardrobe-grid"></div>
         </div>
       </div>
+      <div id="achievements">
+        <button type="button" class="contest-head" id="achievements-toggle" aria-expanded="false" aria-controls="achievements-body">
+          <span>🏅 <b>Achievements</b></span>
+          <span class="grow"></span>
+          <span id="achievements-count" class="muted"></span>
+          <span id="achievements-caret" aria-hidden="true">▸</span>
+        </button>
+        <div id="achievements-body">
+          <ul id="achievements-list"></ul>
+          <div id="achievements-note" class="muted"></div>
+        </div>
+      </div>
       <div id="contest">
         <div class="contest-head" id="contest-toggle">
           <span>🏆 <b>Weekly Contest</b></span>
@@ -473,18 +516,19 @@
       </div>
     </div>
     <div id="toast"></div>
+    <div id="ach-toast" role="status" aria-live="polite"></div>
     <dialog id="saved" aria-labelledby="saved-title">
       <div id="saved-head"><h2 id="saved-title">📚 Saved posts</h2><span id="saved-count"></span>
         <button type="button" id="saved-close" aria-label="Close the saved posts" title="Close (Esc)">✕</button></div>
       <ul id="saved-list"></ul>
       <div id="saved-foot"><span id="saved-note" role="status">Every post you grab in a run, kept in this browser.</span><button type="button" id="saved-clear">Clear all</button></div>
     </dialog>
-    <div id="intro" class="intro-back" style="display:none">
-      <div class="intro-card">
+    <dialog id="intro" class="intro-back" aria-labelledby="intro-title">
+      <div class="intro-card" tabindex="-1" autofocus>
         <span class="intro-watermark" aria-hidden="true"><svg viewBox="0 0 220 190"><path d="M157.27,107.26a1,1,0,0,1,.82,1.42l-46.75,80.85a1,1,0,0,1-.82.47H81.94a.94.94,0,0,1-.81-1.42l46.75-80.85a.94.94,0,0,1,.81-.47ZM129.48,84.09a1,1,0,0,1-.82-.47L81.13,1.42A.94.94,0,0,1,81.94,0h28.58a1,1,0,0,1,.82.47l47.53,82.2a.94.94,0,0,1-.81,1.42Z"/><path d="M135.13,1.42A.94.94,0,0,1,136,0h28.62a.93.93,0,0,1,.81.47l54.49,94.06a.93.93,0,0,1,0,.94l-54.49,94.06a.93.93,0,0,1-.81.47H136a.94.94,0,0,1-.82-1.42L189.34,95Zm-23.26,93.1a1,1,0,0,1,0,1L57.13,189.53a1,1,0,0,1-1.65,0L.13,95.48a1,1,0,0,1,0-1L54.87.47a1,1,0,0,1,1.65,0Z"/></svg></span>
         <div class="intro-logo" aria-hidden="true"><svg viewBox="0 0 220 190"><path d="M157.27,107.26a1,1,0,0,1,.82,1.42l-46.75,80.85a1,1,0,0,1-.82.47H81.94a.94.94,0,0,1-.81-1.42l46.75-80.85a.94.94,0,0,1,.81-.47ZM129.48,84.09a1,1,0,0,1-.82-.47L81.13,1.42A.94.94,0,0,1,81.94,0h28.58a1,1,0,0,1,.82.47l47.53,82.2a.94.94,0,0,1-.81,1.42Z"/><path d="M135.13,1.42A.94.94,0,0,1,136,0h28.62a.93.93,0,0,1,.81.47l54.49,94.06a.93.93,0,0,1,0,.94l-54.49,94.06a.93.93,0,0,1-.81.47H136a.94.94,0,0,1-.82-1.42L189.34,95Zm-23.26,93.1a1,1,0,0,1,0,1L57.13,189.53a1,1,0,0,1-1.65,0L.13,95.48a1,1,0,0,1,0-1L54.87.47a1,1,0,0,1,1.65,0Z"/></svg></div>
         <div class="intro-kicker">Keepers of the Chain</div>
-        <h2 class="intro-title">You are a Courier of the Hive</h2>
+        <h2 id="intro-title" class="intro-title">You are a Courier of the Hive</h2>
         <div class="intro-rule"></div>
         <p>Every three seconds, the Hive seals a new <b>block</b> — a parcel of everyone's stories, votes, and memories.</p>
         <p>No server carries it onward. Only the <b class="ally">Couriers</b>. Run each block to the next <b class="ally">Witness</b> before it slips into the <b class="foe">Fade</b>.</p>
@@ -492,7 +536,7 @@
         <div class="intro-creed">Run, Courier. Keep the chain alive.</div>
         <button id="intro-begin" class="intro-begin">▶ Begin delivery</button>
       </div>
-    </div>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
