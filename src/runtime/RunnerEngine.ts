@@ -26,7 +26,7 @@ interface Obstacle {
   special?: boolean; // block/whale coin — show a +points popup on collect
   post?: HivePost;   // post-coin — surface author + title on collect
   heal?: boolean;    // heart — restores a life (up to the run's starting max) instead of scoring
-  chime?: { kind: "block"; ops: number } | { kind: "whale" }; // how a chain coin sounds when collected
+  chain?: { kind: "block"; info: BlockInfo } | { kind: "whale" }; // what real activity this coin stands for
 }
 
 interface Billboard { node: Container; vx: number; w: number; }
@@ -192,6 +192,7 @@ export class RunnerEngine {
     private onGhostPass?: (label: string) => void,
     private onRaceWon?: () => void,
     perksEnabled = false,                      // Free-play: apply the equipped trail's perk
+    private onBlockCoin?: (info: BlockInfo) => void, // fired when a block coin is collected
   ) {
     this.onState = onState;
     this.ghostDefs = ghosts;
@@ -365,14 +366,14 @@ export class RunnerEngine {
     // block coin grows with the number of ops in the block (busier block = bigger reward)
     const r = Math.min(46, 15 + info.opCount * 0.9);
     const label = info.witness ? `#${info.num}\n@${info.witness}` : `#${info.num}`;
-    this.spawnSpecial(30 + Math.round(info.opCount * 1.5), 0x5a9bff, label, r, this.groundY - 118, info.witness, { kind: "block", ops: info.opCount });
+    this.spawnSpecial(30 + Math.round(info.opCount * 1.5), 0x5a9bff, label, r, this.groundY - 118, info.witness, { kind: "block", info });
     if (info.topTransfer && info.topTransfer.amount >= 100) {
       const tt = info.topTransfer;
       this.spawnSpecial(160, 0xffcf3f, `TX ${Math.round(tt.amount)} ${tt.symbol}`, 22, this.groundY - 178, undefined, { kind: "whale" });
     }
   }
 
-  private spawnSpecial(value: number, color: number, label: string, r: number, y: number, avatar?: string, chime?: Obstacle["chime"]) {
+  private spawnSpecial(value: number, color: number, label: string, r: number, y: number, avatar?: string, chain?: Obstacle["chain"]) {
     const gfx = new Graphics().circle(0, 0, r).fill(color);
     gfx.circle(0, 0, r).stroke({ width: 2, color: 0xffffff, alpha: 0.7 });
     const t = new Text({ text: label, style: { fontFamily: "system-ui", fontSize: 12, fontWeight: "700", fill: 0xffffff, align: "center", stroke: { color: 0x081426, width: 3 } } });
@@ -381,7 +382,7 @@ export class RunnerEngine {
     if (avatar) attachAvatar(gfx, avatar, r);
     gfx.position.set(this.spec.world.width + r + 20, y);
     this.layer.addChild(gfx);
-    this.obstacles.push({ gfx, vx: -this.currentScrollSpeed(), kind: "pickup", value, w: r * 2, h: r * 2, special: true, chime });
+    this.obstacles.push({ gfx, vx: -this.currentScrollSpeed(), kind: "pickup", value, w: r * 2, h: r * 2, special: true, chain });
   }
 
   // --- posts in the world: billboards (scenery) + post-coins (collectible) ----
@@ -839,8 +840,8 @@ export class RunnerEngine {
         const before = this.state.score;
         this.scoreExact += o.value * mult;
         const p = this.tally.points;
-        if (o.chime?.kind === "block") p.blocks += o.value * mult;
-        else if (o.chime?.kind === "whale") p.whales += o.value * mult;
+        if (o.chain?.kind === "block") p.blocks += o.value * mult;
+        else if (o.chain?.kind === "whale") p.whales += o.value * mult;
         else if (o.post) p.posts += o.value * mult;
         else p.coins += o.value * mult;
         this.state.score = Math.floor(this.scoreExact);
@@ -848,8 +849,8 @@ export class RunnerEngine {
         this.flash(0x6cff8a);
         this.floatPoints(o.gfx.position.x, o.gfx.position.y, `+${gained}`, !o.special);
         if (o.post) this.onPost?.(o.post, gained);
-        if (o.chime?.kind === "block") sound.blockCoin(o.chime.ops);
-        else if (o.chime?.kind === "whale") sound.whale();
+        if (o.chain?.kind === "block") { sound.blockCoin(o.chain.info.opCount); this.onBlockCoin?.(o.chain.info); }
+        else if (o.chain?.kind === "whale") sound.whale();
         else if (o.post) sound.post();
         else sound.coin();
       }
