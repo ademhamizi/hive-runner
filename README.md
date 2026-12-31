@@ -83,6 +83,11 @@ scheduled GitHub Action that indexes scores. No gambling — every reward is ski
   "Goal" line stands in only for brand-new players). Design + phases: [docs/shadow-racing-spec.md](docs/shadow-racing-spec.md).
 - **Community teams** — the **Team** dropdown picks the rival pool (your follows, or a community's
   active members) *and* the community you post your score to.
+- **Achievements** — 8 lifetime badges (single-run, cumulative, streak) in a collapsible card, with
+  progress and a toast when one unlocks. They are worked out, not stored: from your own posted scores,
+  re-read from Hive on every load, and from the ranked runs in this browser. The streak badge counts UTC
+  days in a row with a score **signed on chain**; the 🔥 daily streak counts days **played** and is
+  separate. Rules and tests: `src/achievements/` (`npm test`).
 
 ### 🏆 Weekly contest (on-chain leaderboard)
 - Posting a score writes a **signed `custom_json`** to Hive; a scheduled indexer aggregates all scores
@@ -200,6 +205,10 @@ src/
   report/
     runReport.ts          the game-over run report (score by source, chain carried, posts found)
     readingList.ts        posts collected in runs, kept to read later (localStorage)
+  achievements/
+    achievements.ts       the 8 badges: rules, progress and proof (pure functions)
+    chain.ts              the account's own posted scores, read from Hive
+    store.ts              this browser's ranked runs + the last chain read (localStorage)
   activity/mockActivity.ts  hybrid energy formula (+ guest/dev fallback inputs)
   hive/
     HiveFeed.ts           live head-block poller + op parser
