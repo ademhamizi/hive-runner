@@ -5,7 +5,7 @@
 //   4. what to do next: play again, or enter the score in the weekly contest
 // Pure DOM, no framework; every bit of Hive data is set as text, never as HTML.
 import type { RunTally } from "../runtime/engineState.ts";
-import type { HivePost } from "../hive/PostFeed.ts";
+import type { FeedKind, HivePost } from "../hive/PostFeed.ts";
 import { postUrl } from "./readingList.ts";
 
 export interface ReportData {
@@ -18,7 +18,7 @@ export interface ReportData {
   tally?: RunTally;     // runner only
   posts: HivePost[];    // collected this run, in order, each post once
   saved: number;        // posts in the 📚 saved list (this browser)
-  personalFeed: boolean;
+  feed: FeedKind;       // where the posts in the run came from
   contestBlocker: string; // "" = this score can be entered in the weekly contest
   holdMs: number;       // Play again stays disabled this long: players are still mashing jump as they die
 }
@@ -33,6 +33,7 @@ export interface ReportActions {
 }
 
 // One colour per score source; the coin colours match the coins in the game.
+const POSTS_FROM: Record<FeedKind, string> = { account: "from the people you follow", topics: "from the topics you picked", fresh: "just published on Hive" };
 const SOURCES: { key: keyof RunTally["points"]; icon: string; label: string; color: string }[] = [
   { key: "time", icon: "⏱", label: "Distance", color: "#7fd1c7" },
   { key: "blocks", icon: "⛓", label: "Block coins", color: "#5a9bff" },
@@ -195,7 +196,7 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
     }
     ps.append(ul);
   } else {
-    ps.append(h("p", "rr-muted", `Jump for the purple 📝 coins: each one is a real post ${d.personalFeed ? "from the people you follow" : "just published on Hive"}, and it lands here to read after the run.`));
+    ps.append(h("p", "rr-muted", `Jump for the purple 📝 coins: each one is a real post ${POSTS_FROM[d.feed]}, and it lands here to read after the run.`));
   }
   scroll.append(ps);
 

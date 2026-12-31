@@ -8,7 +8,8 @@ import { levelArc, type RaceGhost } from "./runtime/RunnerEngine.ts";
 import type { EngineState } from "./runtime/FallingEngine.ts";
 import { HiveFeed, type BlockInfo } from "./hive/HiveFeed.ts";
 import { blockReceipt } from "./hive/receipt.ts";
-import { PostFeed, type HivePost } from "./hive/PostFeed.ts";
+import { PostFeed, type FeedKind, type HivePost } from "./hive/PostFeed.ts";
+import { TOPICS, communitiesOf, getTopics, saveTopics } from "./hive/topics.ts";
 import { getGhosts, getCommunities, getCommunityRacers } from "./hive/HiveSocial.ts";
 import { postScore, login, hasKeychain } from "./hive/HiveAuth.ts";
 import { getEnergyInputs } from "./hive/HiveEnergy.ts";
@@ -44,8 +45,10 @@ hiveFeed.onBlock = (info) => {
 hiveFeed.start();
 
 // live, read-only stream of real Hive posts -> background billboards + collectible post-coins.
-// Starts on the global fresh-post firehose; switches to the player's own feed once they log in.
+// Starts on the topics a guest picked, or the global fresh-post firehose; switches to the player's own
+// feed once they log in.
 const postFeed = new PostFeed();
+postFeed.setCommunities(communitiesOf(getTopics()));
 postFeed.start();
 const vBaseline = $("v-baseline");
 const vActivity = $("v-activity");
@@ -396,7 +399,8 @@ introEl.addEventListener("close", () => {
 });
 // The engine and this page listen for keys on window, which a modal doesn't stop. Catch them first, so
 // nothing jumps (or mutes) behind the story; what the keys do in the card itself still works.
-for (const type of ["keydown", "keyup"]) addEventListener(type, (e) => { if (introEl.open) e.stopPropagation(); }, true);
+// The topic list needs the same: Space ticks a box there.
+for (const type of ["keydown", "keyup"]) addEventListener(type, (e) => { if (introEl.open || topicsDialog.open) e.stopPropagation(); }, true);
 $("intro-begin").addEventListener("click", hideIntro);
 $("story-btn").addEventListener("click", showIntro);
 // Enter held on "Begin delivery" closes the story, focus returns here, and the key repeat would reopen it.
@@ -427,6 +431,7 @@ const pcLink = $("pc-link") as HTMLAnchorElement;
 const pcClose = $("pc-close") as HTMLButtonElement;
 const POST_CARD_MS = 8000;
 const postCardOpen = () => postCard.classList.contains("show");
+const FEED_LABEL: Record<FeedKind, string> = { account: "Your feed", topics: "Your topics", fresh: "Fresh on Hive" };
 let cardPost: HivePost | null = null;
 const hidePostCard = () => postCard.classList.remove("show");
 // `collected` is false only for the ?pt=1 dev preview: a post nobody grabbed is neither counted nor saved.
@@ -450,7 +455,7 @@ function showPostCard(post: HivePost, points = 0, collected = true) {
   const img = el("img", ""); img.id = "pc-img"; img.alt = "";
   img.addEventListener("error", () => { img.src = avatarUrl(author); }, { once: true });
   img.src = post.image ? `https://images.hive.blog/120x120/${post.image}` : avatarUrl(author);
-  const source = postFeed.isPersonal ? "Your feed" : "Fresh on Hive";
+  const source = FEED_LABEL[postFeed.kind];
   const who = el("span", "pc-who", `📝 ${source} · @${author}`);
   if (post.community) who.append(" · ", el("bdi", "", post.community)); // isolated: see the title below
   const title = el("span", "pc-title", post.title);
@@ -525,13 +530,16 @@ savedOpenBtn.addEventListener("click", openSaved);
 $("saved-close").addEventListener("click", () => savedDialog.close());
 // A tap outside the box closes it too: a phone has no Esc key. The press must start outside as well, so
 // dragging out of the list (selecting a title) doesn't close it.
-const outsideSaved = (e: MouseEvent) => {
-  const r = savedDialog.getBoundingClientRect();
-  return e.target === savedDialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
-};
-let pressedOutsideSaved = false;
-savedDialog.addEventListener("pointerdown", (e) => { pressedOutsideSaved = outsideSaved(e); });
-savedDialog.addEventListener("click", (e) => { if (pressedOutsideSaved && outsideSaved(e)) savedDialog.close(); });
+function closeOnOutsideTap(dialog: HTMLDialogElement) {
+  const outside = (e: MouseEvent) => {
+    const r = dialog.getBoundingClientRect();
+    return e.target === dialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+  dialog.addEventListener("click", (e) => { if (pressedOutside && outside(e)) dialog.close(); });
+}
+closeOnOutsideTap(savedDialog);
 savedDialog.addEventListener("close", () => { renderSavedCount(); if (runReportEl.classList.contains("show")) focusRunReport(runReportEl); });
 savedClear.addEventListener("click", () => { noteStored(clearReadingList()); renderSavedList(); });
 function ago(ts: number): string {
@@ -570,6 +578,42 @@ function renderSavedList() {
   }));
 }
 renderSavedCount();
+
+// --- 🎯 Topics: a signed-out player picks what the posts are about -------------------------
+// Once an account is loaded the posts come from the people it follows, so the button goes away.
+const topicsOpenBtn = $("topics-open") as HTMLButtonElement;
+const topicsDialog = $("topics") as HTMLDialogElement;
+const topicsClear = $("topics-clear") as HTMLButtonElement;
+const topicsNote = $("topics-note");
+const TOPICS_NOTE = topicsNote.textContent ?? "";
+let topics = getTopics();
+const topicBoxes = TOPICS.map((t) => {
+  const box = el("input", ""); box.type = "checkbox"; box.value = t.id;
+  const row = el("label", "topic");
+  row.append(box, el("span", "", t.icon), el("span", "", t.label));
+  $("topics-list").append(row);
+  return box;
+});
+function renderTopics() {
+  topicsOpenBtn.hidden = postFeed.kind === "account";
+  topicsOpenBtn.textContent = !topics.length ? "🎯 Pick topics" : `🎯 ${topics.length} topic${topics.length === 1 ? "" : "s"}`;
+  for (const box of topicBoxes) box.checked = topics.includes(box.value);
+  topicsClear.hidden = !topics.length;
+}
+function setTopics(ids: string[]) {
+  topics = ids;
+  const stored = saveTopics(ids);
+  topicsNote.textContent = stored ? TOPICS_NOTE : "This browser's storage is full or blocked, so your choice lasts until you close the page.";
+  topicsNote.classList.toggle("warn", !stored);
+  renderTopics();
+}
+topicsOpenBtn.addEventListener("click", () => { pauseToRead(); renderTopics(); topicsDialog.showModal(); });
+$("topics-list").addEventListener("change", () => setTopics(topicBoxes.filter((b) => b.checked).map((b) => b.value)));
+topicsClear.addEventListener("click", () => { setTopics([]); topicBoxes[0].focus(); }); // the button just hid itself
+$("topics-done").addEventListener("click", () => topicsDialog.close());
+closeOnOutsideTap(topicsDialog);
+// read once, when the choice is made, not at every tick
+topicsDialog.addEventListener("close", () => postFeed.setCommunities(communitiesOf(topics)));
 
 // --- Run report: shown over the stage when a run ends -------------------------------------
 // The report is modal, so everything behind it is inert while it is up: a stray click on Ranked/Free-play
@@ -720,6 +764,7 @@ async function loadHive(user: string) {
     const follows = await getGhosts(user, 6);
     teamMembers = follows.map((g) => g.name); // default Team pool = accounts you follow
     postFeed.setAccount(user); // billboards + post-coins now surface posts from accounts you follow
+    renderTopics();
     hiveAccount = user;
     void loadChainAchievements(user, false); // their posted runs, re-read from the chain; it needs nothing below
     const comms = await getCommunities(user);
@@ -742,6 +787,7 @@ async function loadHive(user: string) {
     void loadEnergy(user); // real on-chain energy powers the next run
   } catch {
     hiveStatus.textContent = "couldn't load @" + user;
+    renderTopics(); // still a guest
   }
 }
 
@@ -839,6 +885,7 @@ $("restart-scene").addEventListener("click", () => { start(false); showToast("�
 {
   const p = new URLSearchParams(location.search).get("hive") || localStorage.getItem("hiverunner_account");
   if (p) { hiveUser.value = p; void loadHive(cleanName(p)); } // restore session (or ?hive= override)
+  else renderTopics();
 }
 
 // --- Pixi app + game lifecycle ---------------------------------------------
@@ -1023,7 +1070,7 @@ function onState(s: EngineState) {
       renderRunReport(runReportEl, {
         score: s.score, level: s.level, levelName: s.tally ? levelArc(s.level).name : undefined, seconds,
         bestBefore, xp: prog.xpGained, tally: s.tally, posts: runPosts, saved: savedPosts().length,
-        personalFeed: postFeed.isPersonal, contestBlocker: postBlocker(), holdMs: DEATH_TAP_GUARD_MS,
+        feed: postFeed.kind, contestBlocker: postBlocker(), holdMs: DEATH_TAP_GUARD_MS,
       }, {
         playAgain: () => overlayBtn.click(),
         close: closeRunReport,

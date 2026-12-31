@@ -6,6 +6,7 @@ import { clearReadingList, getReadingList, markRead, postUrl, removePost, savePo
 import { HiveFeed, type BlockInfo } from "../hive/HiveFeed.ts";
 import { blockReceipt } from "../hive/receipt.ts";
 import { emptyTally, keepBiggest, type RunTally } from "../runtime/engineState.ts";
+import { RunnerEngine } from "../runtime/RunnerEngine.ts";
 
 const tally = (points: Partial<RunTally["points"]>) =>
   ({ points: { time: 0, blocks: 0, posts: 0, whales: 0, coins: 0, ...points }, blocks: 0, firstBlock: 0, lastBlock: 0, ops: 0, witnesses: 0 }) as RunTally;
@@ -131,6 +132,15 @@ test("biggest transfer: the largest amount wins, the first one on a tie, none wh
   assert.equal(biggest(block(1, 3), block(2, 1, sent(0)), block(3, 1, sent(NaN)), block(4, 1, sent(7, "?"))).topTransfer, undefined);
 });
 
+test("run: every block the engine reads can become the run's biggest", () => {
+  const run = { tally: emptyTally(), witnessesSeen: new Set<string>() };
+  const { tallyBlock } = RunnerEngine.prototype as unknown as { tallyBlock(b: BlockInfo, startHead: number): void };
+  tallyBlock.call(run, block(101, 5, sent(3)), 100);
+  tallyBlock.call(run, block(102, 2, sent(8)), 100);
+  assert.deepEqual(run.tally.busiest, { block: 101, ops: 5 });
+  assert.equal(run.tally.topTransfer?.block, 102);
+});
+
 const parse = (b: unknown): BlockInfo => (new HiveFeed() as unknown as { parse(n: number, b: unknown): BlockInfo }).parse(7, b);
 const transfer = (amount: unknown, from: unknown = "alice") => ({ operations: [{ type: "transfer_operation", value: { from, to: "bob", amount } }] });
 const hive = (n: number) => ({ amount: String(n * 1000), precision: 3, nai: "@@000000021" });
@@ -152,4 +162,5 @@ test("feed: a sender, an id or an amount that can't be right is left out", () =>
   for (const amount of ["1e308 HIVE", "1000000000001.000 HIVE", "-5.000 HIVE", { amount: "1" + "0".repeat(300), precision: 3, nai: "@@000000021" }, { amount: "-9000", precision: 3, nai: "@@000000021" }])
     assert.equal(parse({ transactions: [transfer(amount), transfer(hive(3))] }).topTransfer?.amount, 3, JSON.stringify(amount));
   assert.equal(parse({ transactions: [transfer("1000000000000.000 HIVE")] }).topTransfer?.amount, 1e12);
+  assert.equal(parse({ transactions: [transfer("-5.000 HIVE")] }).topTransfer?.amount, 0); // on its own, so nothing larger hides it
 });

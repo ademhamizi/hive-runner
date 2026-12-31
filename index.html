@@ -120,7 +120,7 @@
         #stage-host { grid-column: 1; grid-row: 3 / span 7; align-self: start; }
         .hive-bar   { grid-column: 2; grid-row: 3; flex-wrap: wrap; justify-content: flex-start; }
         .ctrl-row   { grid-column: 2; grid-row: 4; }
-        .mode-row   { grid-column: 2; grid-row: 5; flex-wrap: wrap; }
+        .mode-row   { grid-column: 2; grid-row: 5; justify-content: flex-start; }
         #quests     { grid-column: 2; grid-row: 6; }
         #wardrobe   { grid-column: 2; grid-row: 7; }
         #achievements { grid-column: 2; grid-row: 8; }
@@ -168,11 +168,12 @@
       button:disabled { opacity: .45; cursor: default; }
       .ctrl-row { display: flex; gap: 8px; }
       .ctrl-row button { padding: 6px 18px; font-size: 14px; }
-      .mode-row { display: flex; gap: 6px; align-items: center; }
+      .mode-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; align-items: center; }
       .modebtn { background: #23232f; color: #b6b6c8; border: 1px solid #33334a; border-radius: 999px; padding: 5px 14px; font-size: 12px; font-weight: 700; cursor: pointer; }
       #mode-ranked.active { background: #14301f; color: #8dff9e; border-color: #2a5; }
       #mode-free.active { background: #2a1440; color: #d9b6ff; border-color: #7a4aa0; }
       #mode-note { font-size: 11px; }
+      @media (max-width: 359px) { #mode-note { flex: 1 1 60px; } } /* beside the mode buttons, not on a line of its own */
       #toast { position: fixed; left: 50%; transform: translateX(-50%); top: 16px; background: #10261c; color: #8dff9e; border: 1px solid #2a5; padding: 9px 16px; border-radius: 10px; font-size: 13px; z-index: 50; opacity: 0; pointer-events: none; transition: opacity .3s; }
       /* toasts sit above the run report's phone sheet (z-index 60): unlocks fire exactly when it opens */
       #toast { z-index: 70; }
@@ -297,12 +298,12 @@
       #app > [inert] { opacity: .45; }
       @keyframes rrInSheet { from { opacity: 0; transform: translateY(14px); } }
       /* 📚 saved posts: a small button opens them in a dialog; no panel stays on screen */
-      #saved-open { padding: 3px 9px; border-radius: 999px; font-size: 11px; background: #241d36; color: #d9b6ff; border: 1px solid #3a2d55; }
-      #saved-open[hidden] { display: none; }
-      #saved { width: min(460px, 92vw); max-height: min(560px, 86vh); padding: 0; border: 1px solid #3a2d55; border-radius: 12px;
+      #saved-open, #topics-open { padding: 3px 9px; border-radius: 999px; font-size: 11px; background: #241d36; color: #d9b6ff; border: 1px solid #3a2d55; }
+      #saved-open[hidden], #topics-open[hidden] { display: none; }
+      #saved, #topics { width: min(460px, 92vw); max-height: min(560px, 86vh); padding: 0; border: 1px solid #3a2d55; border-radius: 12px;
         background: #14141f; color: #e8e8f0; font-size: 12px; }
-      #saved[open] { display: flex; flex-direction: column; }
-      #saved::backdrop { background: rgba(6, 4, 12, .7); }
+      #saved[open], #topics[open] { display: flex; flex-direction: column; }
+      #saved::backdrop, #topics::backdrop { background: rgba(6, 4, 12, .7); }
       #saved-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px; }
       #saved-head h2 { margin: 0; font-size: 14px; color: #d9b6ff; }
       #saved-count { flex: 1; color: #b9a6d6; }
@@ -321,19 +322,32 @@
       .rl-x:hover { color: #ff8a99; }
       .rl-empty { padding: 6px 2px; color: #8a8aa0; }
       #saved-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 12px; color: #8a8aa0; }
-      #saved-clear { padding: 2px 6px; font-size: 11px; background: transparent; color: #8a8aa0; text-decoration: underline; }
-      #saved-note.warn { color: #ffb27a; }
+      #saved-clear, #topics-clear { padding: 2px 6px; font-size: 11px; background: transparent; color: #8a8aa0; text-decoration: underline; }
+      #saved-note.warn, #topics-note.warn { color: #ffb27a; }
+      /* 🎯 topics: the same box, with one large row per topic */
+      #topics h2 { margin: 0; padding: 12px 12px 8px; font-size: 14px; color: #d9b6ff; }
+      #topics-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 0 12px; overflow-y: auto; min-height: 0; }
+      .topic { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; border-radius: 8px;
+        background: #1b1b28; border: 1px solid transparent; font-size: 13px; cursor: pointer; }
+      .topic:hover { background: #241d36; }
+      .topic:has(:checked) { background: #241d36; border-color: #7a4aa0; }
+      .topic input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: #c86bff; }
+      #topics-note { margin: 0; padding: 10px 12px 0; color: #9a93ae; }
+      #topics-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 12px 12px; }
+      #topics-clear { margin-right: auto; }
       .rr-pshead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
       .rr-pshead h3 { margin: 0; }
       .rr-saved { padding: 2px 11px; border-radius: 999px; font-size: 11px; background: #241d36; color: #d9b6ff; border: 1px solid #3a2d55; }
       .rr-saved[hidden] { display: none; }
       /* big enough to hit: 32px with a mouse, 44px with a finger */
-      #saved-open, .rr-saved, #saved-clear { min-height: 32px; white-space: nowrap; }
+      #saved-open, #topics-open, .rr-saved, #saved-clear, #topics-clear, #topics-done { min-height: 32px; white-space: nowrap; }
       @media (pointer: coarse) {
-        #saved-open, .rr-saved, #saved-clear { min-height: 44px; padding-inline: 14px; }
+        #saved-open, #topics-open, .rr-saved, #saved-clear, #topics-clear, #topics-done { min-height: 44px; padding-inline: 14px; }
         .rr-again, .rr-contest { min-height: 44px; }
         #saved-close, .rl-x, .rr-close { width: 44px; height: 44px; }
       }
+      /* a phone held sideways: the 44px reach into the gaps around the row, or it pushes the hint off the screen */
+      @media (pointer: coarse) and (orientation: landscape) and (max-height: 520px) { #saved-open, #topics-open { margin-block: -6px; } }
       /* weekly contest — collapsible so it never eats the game's viewport space */
       #contest { width: min(460px, 94vw); background: #14141f; border: 1px solid #262633; border-radius: 10px; font-size: 12px; }
       .contest-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; user-select: none; }
@@ -427,6 +441,7 @@
         <button id="mode-free" class="modebtn" title="Trail perks on — casual run, not eligible for the contest">✨ Free-play</button>
         <span id="mode-note" class="muted"></span>
         <button type="button" id="saved-open" title="Posts you collected in runs, kept in this browser" hidden>📚 0 saved</button>
+        <button type="button" id="topics-open" title="Choose what the Hive posts in the game are about" hidden>🎯 Pick topics</button>
       </div>
       <div id="stage-host">
         <button id="playagain">↻ Play again</button>
@@ -535,6 +550,12 @@
         <button type="button" id="saved-close" aria-label="Close the saved posts" title="Close (Esc)">✕</button></div>
       <ul id="saved-list"></ul>
       <div id="saved-foot"><span id="saved-note" role="status">Every post you grab in a run, kept in this browser.</span><button type="button" id="saved-clear">Clear all</button></div>
+    </dialog>
+    <dialog id="topics" aria-labelledby="topics-title">
+      <h2 id="topics-title">🎯 What do you want to read about?</h2>
+      <div id="topics-list" role="group" aria-labelledby="topics-title"></div>
+      <p id="topics-note" role="status">The posts in the game come from Hive communities on these topics. With none picked, you get the newest posts on Hive.</p>
+      <div id="topics-foot"><button type="button" id="topics-clear">Clear all</button><button type="button" id="topics-done">Done</button></div>
     </dialog>
     <dialog id="intro" class="intro-back" aria-labelledby="intro-title">
       <div class="intro-card" tabindex="-1" autofocus>

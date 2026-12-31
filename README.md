@@ -62,6 +62,10 @@ scheduled GitHub Action that indexes scores. No gambling — every reward is ski
 ### 📝 Posts in the game
 - **Billboards** — real freshly-published Hive posts drift by as background signposts (author avatar +
   title). Once you log in, the source switches to **posts from accounts you follow**.
+- **🎯 Topics**: signed-out players can pick what the posts are about (photography, travel, food, gaming, art,
+  fitness, crypto and finance, science, music). Billboards and post-coins then show the newest posts of
+  matching Hive communities. The choice stays in this browser; with none picked, or nothing found, the newest
+  posts on Hive show as before.
 - **Post-coins** — collectible coins carrying a real post, labelled with its author. Grabbing one shows a
   **post card**: picture, author and community, title, opening lines, votes, comments, rewards, reading
   time, and the points it gave you. Open it with a **click, a tap or Enter** (Esc dismisses); the run
@@ -213,7 +217,8 @@ src/
   hive/
     HiveFeed.ts           live head-block poller + op parser
     receipt.ts            the text shown when a block coin is collected
-    PostFeed.ts           real-post stream (firehose / your feed) for billboards + post-coins
+    PostFeed.ts           real-post stream (firehose / picked topics / your feed) for billboards + post-coins
+    topics.ts             the topics a guest can pick, their communities, and the saved choice (localStorage)
     HiveSocial.ts         follows / community members → rival pool; communities → teams
     HiveEnergy.ts         real energy reads (RC/mana, 24h ops, Actifit steps)
     HiveAuth.ts           Keychain login + score custom_json

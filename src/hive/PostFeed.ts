@@ -4,25 +4,27 @@
 // Default source is the global fresh-post firehose (bridge.get_ranked_posts,
 // sort:"created"). Once a player loads their account we switch to THEIR feed
 // (bridge.get_account_posts, sort:"feed") so the run scrolls through posts from
-// the accounts they follow. All public nodes, no auth.
+// the accounts they follow. A guest who picked topics gets the newest posts of those
+// communities instead (see topics.ts). All public nodes, no auth.
 
 const NODES = ["https://api.hive.blog", "https://api.deathwing.me", "https://api.openhive.network"];
 let nodeIdx = 0;
 
 async function rpc(method: string, params: unknown): Promise<any> {
+  const first = nodeIdx; // communities are read side by side: each call still tries every node once
   for (let attempt = 0; attempt < NODES.length; attempt++) {
+    const i = (first + attempt) % NODES.length;
     try {
-      const res = await fetch(NODES[nodeIdx], {
+      const res = await fetch(NODES[i], {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }),
       });
       const j = await res.json();
       if (j.error) throw new Error(j.error.message);
+      nodeIdx = i;
       return j.result;
-    } catch {
-      nodeIdx = (nodeIdx + 1) % NODES.length;
-    }
+    } catch { /* try the next node */ }
   }
   throw new Error("all nodes failed");
 }
@@ -41,11 +43,22 @@ export interface HivePost {
   image?: string;     // first image of the post, if any
 }
 
+/** Where the posts come from: the accounts you follow, the topics a guest picked, or all of Hive. */
+export type FeedKind = "account" | "topics" | "fresh";
+
+// A community gets a few posts an hour and one read is 100 to 380 KB, so picked topics are read again
+// after 5 minutes, not 30 s. Even all ten communities then cost about what the fresh feed does.
+const TOPICS_EVERY_MS = 5 * 60_000;
+const TOPICS_RETRY_MS = 2 * 60_000; // nothing came back: the fresh feed fills in meanwhile
+
 export class PostFeed {
   private queue: HivePost[] = [];
   private idx = 0;
   private lastAuthor = "";
   private account = "";
+  private communities: string[] = [];
+  private topicsDue = 0;  // when to read the picked communities again
+  private shown = "";     // the picked communities the queue came from; "" = any other source
   private timer: number | null = null;
 
   /** Begin polling the global fresh-post firehose. */
@@ -66,8 +79,16 @@ export class PostFeed {
     void this.refresh();
   }
 
-  /** Are we currently showing a personalised feed vs. the global firehose? */
-  get isPersonal() { return !!this.account; }
+  /** A guest's picked communities ([] = the fresh feed). An account's own feed always comes first. */
+  setCommunities(ids: string[]) {
+    if (ids.join() === this.communities.join()) return;
+    this.communities = ids;
+    this.topicsDue = 0;
+    if (this.timer !== null && !this.account) void this.refresh();
+  }
+
+  /** What the player is seeing now: with topics picked but nothing found there, that is still "fresh". */
+  get kind(): FeedKind { return this.account ? "account" : this.shown ? "topics" : "fresh"; }
 
   /** Round-robin the next post to display; null while the queue is still empty.
    *  Skips an immediate repeat of the same author so consecutive billboards clearly differ. */
@@ -83,17 +104,47 @@ export class PostFeed {
     return p;
   }
 
+  /** The newest posts of the picked communities. Hive lists pinned ones first, often years old: skipped.
+   *  A community that can't be read is left out, so the others still show. */
+  private async readCommunities(ids: string[]): Promise<any[]> {
+    const lists = await Promise.all(ids.map((tag) =>
+      rpc("bridge.get_ranked_posts", { sort: "created", tag, observer: "" }).catch(() => [])));
+    return lists.flat().filter((p) => p?.author && p.title && !p.stats?.is_pinned);
+  }
+
   private async refresh() {
+    // The source can change while a read is on its way. An answer for the earlier one is then dropped,
+    // or a guest's posts could replace the feed of the account that just signed in.
+    const { account, communities } = this;
+    const picked = account ? "" : communities.join();
+    const stale = () => this.account !== account || this.communities !== communities;
     try {
-      const raw: any[] = this.account
-        ? await rpc("bridge.get_account_posts", { sort: "feed", account: this.account, limit: 20, observer: this.account })
-        : await rpc("bridge.get_ranked_posts", { sort: "created", tag: "", observer: "" });
+      let raw: any[] = [];
+      let from = "";
+      if (picked) {
+        if (Date.now() >= this.topicsDue) {
+          this.topicsDue = Date.now() + TOPICS_EVERY_MS;
+          raw = await this.readCommunities(communities);
+          if (stale()) return;
+          if (raw.length) from = picked;
+          else this.topicsDue = Date.now() + TOPICS_RETRY_MS;
+        }
+        if (!raw.length && this.shown === picked) return; // not due yet, or a bad moment: keep these posts
+      }
+      if (!raw.length) {
+        raw = account
+          ? await rpc("bridge.get_account_posts", { sort: "feed", account, limit: 20, observer: account })
+          : await rpc("bridge.get_ranked_posts", { sort: "created", tag: "", observer: "" });
+        if (stale()) return;
+      }
       const mapped: HivePost[] = (raw ?? [])
         .filter((p) => p && p.author && p.title)
         .map((p) => {
-          const text = plainText(String(p.body ?? ""));
+          const body = String(p.body ?? "");
+          const text = plainText(body);
           const words = text ? text.split(" ").length : 0;
-          const img = p.json_metadata?.image?.[0];
+          // some apps (LeoFinance's) don't list the post's pictures, so look in its text as well
+          const img = p.json_metadata?.image?.[0] ?? /!\[[^\]]{0,300}\]\((https:[^\s)]+)/.exec(body)?.[1];
           return {
             author: String(p.author),
             permlink: String(p.permlink ?? ""),
@@ -116,6 +167,7 @@ export class PostFeed {
           [mapped[i], mapped[j]] = [mapped[j], mapped[i]];
         }
         this.queue = mapped;
+        this.shown = from;
       }
     } catch {
       /* keep the previous queue on failure */
