@@ -147,8 +147,8 @@ leaderboard watch below does that.
 ## Leaderboard watch
 
 `scripts/leaderboard-watch.mjs` fails when the leaderboard has gone silent because something broke.
-`.github/workflows/leaderboard-watch.yml` runs it every 6 hours. It reads only public data (the two
-files the game reads, and public Hive nodes), so it needs no credentials.
+`.github/workflows/leaderboard-watch.yml` runs it every 6 hours. It reads only public data (files in
+this repo, and public Hive nodes), so it needs no credentials.
 
 An empty leaderboard is not a fault on its own: from July to October 2026 it was empty because nobody
 played. So the watch alerts only on evidence of a fault:
@@ -164,6 +164,7 @@ For "missed", the watch reads the recent scores of every player the indexer alre
 account in `HIVE_RUNNER_WATCH_ACCOUNTS`. It replays them through the indexer's own `processBlocks()`, so
 the anti-cheat check, the one-run-at-a-time rule and the best-score-per-week rule apply exactly as in a
 real run. When none of those players has posted, it reports an empty game, not a fault.
+Accounts in `indexer/excluded.json` are not checked (see [Removing a score](#removing-a-score)).
 
 "Unpublished" allows for two things. The file keeps only the top 100 per week, so a score ranked below a
 full week's last row is left out on purpose. And raw.githubusercontent.com caches each file for up to 5
@@ -212,10 +213,32 @@ that account's key, so whoever owns the account runs that part.
 - **"state.json is unreadable / has an unexpected shape"**: the checkpoint is corrupt. The run stops on
   purpose so it cannot publish an empty leaderboard over the real one. Restore `indexer/state.json`
   from git history and re-run.
+- **"state.json has no all-time bests"**: `allTime` is gone from the checkpoint but the public file still
+  shows it. The weeks cannot rebuild it, because only the last 6 are kept. Restore the newest
+  `indexer/state.json` that has an `allTime` and re-run; the indexer rescans from that checkpoint.
+- **"refusing to publish without the excluded list"**: `indexer/excluded.json` is missing or has a mistake,
+  named in the message. Fix it and re-run.
 - **"short batch"** in the log: a node was behind the one that reported the head block. The run
   checkpoints only the blocks it received and the next run resumes from there. No action needed.
 - **Push failed after 3 attempts**: `main` kept moving during the run. The next run rescans the same
   blocks (scanning is idempotent), so nothing is lost.
+
+## Removing a score
+
+A week's scores drop out after 6 weeks, but an all-time best stays for good. To remove a score, add the
+account to `indexer/excluded.json` and commit:
+
+```json
+["account-name"]
+```
+
+- From the next indexer run on, the account is off the weekly and the all-time boards, whatever it posts
+  later. To apply it at once, run the "Contest indexer" workflow by hand.
+- The leaderboard watch reads the same list, so it doesn't report the score as missed.
+- The scores stay in `indexer/state.json`, with the block and transaction they came from. Take the name off
+  the list and the next run shows them again.
+- Don't delete entries from `state.json` instead: the account's next post would bring it back, and the
+  watch would report the deleted score.
 
 ## Before paying prizes
 

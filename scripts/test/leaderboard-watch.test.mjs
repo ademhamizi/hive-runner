@@ -226,17 +226,29 @@ test("watch list: extra accounts first, then known players newest first, valid n
   assert.equal(watchList({ weeks: many }).length, 25);
 });
 
+test("quiet: an excluded account's score is off the leaderboard on purpose", () => {
+  const w = world(), eve = { ...REAL, account: "eve" };
+  const excluded = new Set(["eve"]);
+  const gone = { ...w, ops: [REAL, eve], excluded };                       // on chain, on neither file
+  assert.equal(assess(gone).status, "ok");
+  assert.match(assess(gone).notes.join("\n"), /1 excluded account\(s\) not checked/);
+  assert.deepEqual(kinds(assess({ ...gone, excluded: new Set() })), ["missed"]);   // the control
+  assert.deepEqual(kinds(assess({ ...gone, state: { ...w.state, weeks: {} } })), ["missed"]);   // everyone else is still checked
+  assert.deepEqual(watchList({ weeks: { w: { eve: { ts: 2 }, bob: { ts: 1 } } } }, ["eve", "carol"], excluded), ["carol", "bob"]);
+});
+
 // --- the real script, end to end, against a pretend Hive node --------------------------------------
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "leaderboard-watch.mjs");
 const dirs = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-function files(board, state) {
+function files(board, state, excluded = []) {
   const d = mkdtempSync(join(tmpdir(), "leaderboard-watch-")); dirs.push(d);
   writeFileSync(join(d, "leaderboard.json"), JSON.stringify(board));
   writeFileSync(join(d, "state.json"), JSON.stringify(state));
-  return { HIVE_RUNNER_DATA_URL: join(d, "leaderboard.json"), HIVE_RUNNER_STATE_URL: join(d, "state.json") };
+  writeFileSync(join(d, "excluded.json"), JSON.stringify(excluded));
+  return { HIVE_RUNNER_DATA_URL: join(d, "leaderboard.json"), HIVE_RUNNER_STATE_URL: join(d, "state.json"), HIVE_RUNNER_EXCLUDED_URL: join(d, "excluded.json") };
 }
 
 async function fakeHive(t, head, ops) {
@@ -288,6 +300,19 @@ test("end to end: a lost first score is caught through HIVE_RUNNER_WATCH_ACCOUNT
   assert.equal(r.code, 1);
   assert.match(r.out, /SILENT, a person should look/);
   assert.match(r.out, /missed: 1 valid score\(s\)/);
+});
+
+test("end to end: a score kept off the board by the excluded list is no alert, a bad list exits 2", async (t) => {
+  const w = world(), hidden = { ...w.board, contests: { "2026-W42": [] } };   // recorded, not published
+  const node = await fakeHive(t, w.head, [REAL]);
+  const go = (excluded) => run({ ...files(hidden, w.state, excluded), HIVE_RUNNER_NODES: node, HIVE_RUNNER_NOW: String(w.now) });
+  const [on, off, bad] = await Promise.all([go(["mcfarhat"]), go([]), go(["@mcfarhat"])]);
+  assert.equal(on.code, 0);
+  assert.match(on.out, /1 excluded account\(s\) not checked/);
+  assert.equal(off.code, 1);
+  assert.match(off.out, /unpublished: 1/);
+  assert.equal(bad.code, 2);
+  assert.match(bad.out, /not a Hive account name/);
 });
 
 test("end to end: a known player's next score is lost, with no setting needed", async (t) => {
