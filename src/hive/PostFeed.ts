@@ -91,8 +91,10 @@ export class PostFeed {
       const mapped: HivePost[] = (raw ?? [])
         .filter((p) => p && p.author && p.title)
         .map((p) => {
-          const text = plainText(String(p.body ?? ""));
-          const words = text ? text.split(" ").length : 0;
+          const body = String(p.body ?? "");
+          const text = plainText(body.slice(0, READ_CHARS));
+          // a longer post: its reading time is estimated from the part that was read
+          const words = text ? text.split(" ").length * Math.max(1, body.length / READ_CHARS) : 0;
           const img = p.json_metadata?.image?.[0];
           return {
             author: String(p.author),
@@ -123,12 +125,17 @@ export class PostFeed {
   }
 }
 
-/** A post body (markdown + HTML) as one line of plain text, for the excerpt and reading time. */
+/** How much of a post is read for its excerpt and reading time. A Hive post can hold 64 KB. */
+const READ_CHARS = 20_000;
+
+/** A post body (markdown + HTML) as one line of plain text, for the excerpt and reading time.
+ *  The first three patterns stop at the next "<" or "[": a post full of those would otherwise be
+ *  read again from each one to the end, which can freeze the game. */
 function plainText(body: string): string {
   return body
-    .replace(/<[^>]*>/g, " ")                  // HTML tags
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")     // markdown images
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")   // markdown links → their text
+    .replace(/<[^<>]*>/g, " ")                 // HTML tags
+    .replace(/!\[[^[\]]*\]\([^)[]*\)/g, " ")   // markdown images
+    .replace(/\[([^[\]]*)\]\([^)[]*\)/g, "$1") // markdown links → their text
     .replace(/https?:\/\/\S+/g, " ")           // bare URLs (image links, embeds)
     .replace(/&[a-z]+;|&#\d+;/gi, " ")         // HTML entities
     .replace(/[#>*_~`|]+/g, " ")               // headings, quotes, emphasis, tables
