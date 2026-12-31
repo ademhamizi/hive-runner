@@ -6,7 +6,7 @@
 
 import { Application, Container, Graphics, Text } from "pixi.js";
 import type { GameSpec, EntityDef } from "../types/spec.ts";
-import { emptyTally, type EngineState } from "./engineState.ts";
+import { emptyTally, keepBiggest, type EngineState } from "./engineState.ts";
 import { Background } from "./Background.ts";
 import { attachAvatar } from "./avatar.ts";
 import { makeHiveLogo } from "./hiveLogo.ts";
@@ -355,6 +355,7 @@ export class RunnerEngine {
     // pause can push it out of the feed's queue. Then blocks < span, and the report says how many were read.
     if (!t.firstBlock) t.firstBlock = startHead + 1;
     if (info.witness) { this.witnessesSeen.add(info.witness); t.witnesses = this.witnessesSeen.size; }
+    keepBiggest(t, info);
   }
 
   // Each real Hive block => a pulse + a floating "block coin"; a big real transfer => a golden whale coin.

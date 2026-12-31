@@ -50,6 +50,13 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: strin
 // Hive seals a block every 3 s. A run this long with none read means the nodes didn't answer.
 const UNREAD_AFTER_S = 10;
 const SHEET_SLACK_PX = 24;
+function explorerLink(path: string, text: string, title: string) {
+  const a = h("a", "", text);
+  a.href = `https://explore.openhive.network/${path}`;
+  a.target = "_blank"; a.rel = "noopener noreferrer";
+  a.title = title;
+  return a;
+}
 const fmt = (n: number) => Math.round(n).toLocaleString();
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
@@ -124,17 +131,30 @@ export function renderRunReport(root: HTMLElement, d: ReportData, act: ReportAct
     // Ops and witnesses come from the blocks the game read; when it missed some, the text says so.
     const span = t.lastBlock - t.firstBlock + 1;
     p.append(`You ran alongside `, h("b", "", `${span.toLocaleString()} real Hive block${span === 1 ? "" : "s"}`), ` (`);
-    const a = h("a", "", `#${t.firstBlock.toLocaleString()}`);
-    a.href = `https://hiveblocks.com/b/${t.firstBlock}`;
-    a.target = "_blank"; a.rel = "noopener noreferrer";
-    a.title = "Look this block up on a Hive block explorer";
-    p.append(a, t.lastBlock !== t.firstBlock ? ` → #${t.lastBlock.toLocaleString()}` : "",
+    p.append(explorerLink(`block/${t.firstBlock}`, `#${t.firstBlock.toLocaleString()}`, "Look this block up on a Hive block explorer"), t.lastBlock !== t.firstBlock ? ` → #${t.lastBlock.toLocaleString()}` : "",
       t.blocks >= span ? `)` : `). The ${t.blocks.toLocaleString()} the game read`);
-    if (t.ops > 0) p.append(t.blocks >= span ? `, carrying ` : ` carried `, h("b", "", `${fmt(t.ops)} operation${t.ops === 1 ? "" : "s"}`));
-    if (t.ops > 0 && t.witnesses > 0) p.append(` from `, h("b", "", `${t.witnesses} witness${t.witnesses === 1 ? "" : "es"}`));
-    else if (t.blocks < span) p.append(` carried no operations`);
+    if (t.ops > 0) {
+      p.append(t.blocks >= span ? `, carrying ` : ` carried `, h("b", "", `${fmt(t.ops)} operation${t.ops === 1 ? "" : "s"}`));
+      if (t.witnesses > 0) p.append(` from `, h("b", "", `${t.witnesses} witness${t.witnesses === 1 ? "" : "es"}`));
+    } else if (t.blocks < span) p.append(` carried no operations`);
     p.append(`.`);
     chain.append(p);
+    // the run's two high points, each linked to the real thing; a run without one has no row for it
+    const picks = h("ul", "rr-picks");
+    if (t.busiest) {
+      const li = h("li", "", "Biggest block: ");
+      li.append(explorerLink(`block/${t.busiest.block}`, `#${t.busiest.block.toLocaleString()}`, "Look this block up on a Hive block explorer"),
+        ` · ${fmt(t.busiest.ops)} operation${t.busiest.ops === 1 ? "" : "s"}`);
+      picks.append(li);
+    }
+    if (t.topTransfer) {
+      const { amount, symbol, from, trx, block } = t.topTransfer;
+      const li = h("li", "", "Biggest transfer: ");
+      li.append(explorerLink(trx ? `tx/${trx}` : `block/${block}`, `${amount.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${symbol}`, "Look this transfer up on a Hive block explorer"),
+        from ? ` · sent by @${from}` : "");
+      picks.append(li);
+    }
+    if (picks.children.length) chain.append(picks);
     scroll.append(chain);
   } else if (d.tally && d.seconds >= UNREAD_AFTER_S) {
     const chain = h("section", "rr-sec");
