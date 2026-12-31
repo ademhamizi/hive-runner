@@ -80,10 +80,10 @@ export function blockNumFromId(id) {
 // game here (that's the planned deterministic-replay layer — see docs/anti-cheat.md), but we can
 // reject the physically IMPOSSIBLE, and anchor a run to real chain time so a long run can't be
 // claimed out of thin air more often than it could actually be played.
-const MAX_RATE = 300;          // generous upper bound on points/second (time score + coins + chain)
+const MAX_RATE = 210;          // points/second: what a perfect run needs on 2026's busiest blocks (docs/anti-cheat.md)
 const BASE_SLACK = 600;        // flat allowance for early pickups; also the cap for context-less runs
 const MAX_DURATION_S = 1800;   // a single run realistically can't exceed ~30 min
-const HARD_CAP = 500_000;      // absolute sanity ceiling
+const HARD_CAP = MAX_RATE * MAX_DURATION_S + BASE_SLACK; // the longest run at the top rate
 const BLOCK_SECONDS = 3;
 const BLOCK_SLACK_S = 60;      // allowance on the startBlock anchor (block feed lag)
 const CLOCK_SLACK_S = 180;     // allowance on the startTs anchor (client clock skew)
@@ -118,6 +118,8 @@ export function checkScore(payload, ctx) {
   if (!Number.isInteger(level) || level < 1 || level > 200) return no("bad level");
   const durS = durationMs / 1000;
   if (durS + 2 < minTimeForLevel(level) * 0.9) return no("level too high for time survived");
+  // The level goes up on its own with play time, so it can't be behind either.
+  if (durS - 2 > minTimeForLevel(level + 1) * 1.1) return no("level too low for time survived");
   if (score > MAX_RATE * durS + BASE_SLACK) return no("score too high for time survived");
 
   // Anchor to real time: the run must fit between its start and the block it was posted in.
