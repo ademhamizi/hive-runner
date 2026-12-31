@@ -28,7 +28,11 @@ export class HiveFeed {
 
   private nodeIdx = 0;
   private lastFetched = 0;
-  private pending: BlockInfo | null = null;
+  // Every block fetched since the engine last looked, oldest first. A queue, not one slot: while a run
+  // is paused (or its tab is in the background) nobody drains it, and a single slot silently dropped
+  // every block but the newest, so the run report undercounted the chain it showed.
+  private queue: BlockInfo[] = [];
+  private static readonly QUEUE_MAX = 200; // about 10 minutes of blocks; past that the oldest go
   private timer: number | null = null;
   private busy = false;
 
@@ -42,11 +46,16 @@ export class HiveFeed {
     if (this.timer !== null) { clearInterval(this.timer); this.timer = null; }
   }
 
-  /** Returns a freshly-seen block once, then null until the next new block. */
+  /** Every block seen since the last call, oldest first; each is returned once. */
+  takeNewBlocks(): BlockInfo[] {
+    const q = this.queue;
+    this.queue = [];
+    return q;
+  }
+
+  /** The newest block seen since the last call, once, then null until the next new block. */
   pollNewBlock(): BlockInfo | null {
-    const p = this.pending;
-    this.pending = null;
-    return p;
+    return this.takeNewBlocks().at(-1) ?? null;
   }
 
   private async tick() {
@@ -54,18 +63,22 @@ export class HiveFeed {
     this.busy = true;
     try {
       const gp = await this.rpc("condenser_api.get_dynamic_global_properties", []);
-      const head: number = gp?.head_block_number ?? 0;
-      if (!head) return;
-      this.ok = true;
-      if (!this.blockNum) this.blockNum = head;
+      // A node may answer with a string, a fraction, 1e308 or nothing. An unusable answer counts as a failure,
+      // so the next poll asks the next node.
+      const head = Math.floor(Number(gp?.head_block_number));
+      if (!Number.isSafeInteger(head) || head <= 0) throw new Error("no usable head block");
       if (head > this.lastFetched) {
         const blk = await this.rpc("block_api.get_block", { block_num: head });
+        // A head the node can't show is not believed: it would hide every real block after it.
+        if (!blk?.block) throw new Error(`block ${head} is missing`);
         const info = this.parse(head, blk?.block);
         this.blockNum = head;
         this.lastFetched = head;
-        this.pending = info;
+        this.queue.push(info);
+        if (this.queue.length > HiveFeed.QUEUE_MAX) this.queue.splice(0, this.queue.length - HiveFeed.QUEUE_MAX);
         this.onBlock?.(info);
       }
+      this.ok = true;
     } catch {
       this.ok = false;
       this.nodeIdx = (this.nodeIdx + 1) % NODES.length; // rotate on failure
@@ -75,7 +88,9 @@ export class HiveFeed {
   }
 
   private parse(num: number, block: any): BlockInfo {
-    const info: BlockInfo = { num, witness: block?.witness ?? "", opCount: 0, transfers: 0, posts: 0, votes: 0, customJsons: 0 };
+    // a Hive account name is at most 16 characters: anything else is not drawn on a coin
+    const witness = typeof block?.witness === "string" && /^[a-z0-9.-]{3,16}$/.test(block.witness) ? block.witness : "";
+    const info: BlockInfo = { num, witness, opCount: 0, transfers: 0, posts: 0, votes: 0, customJsons: 0 };
     const txs = block?.transactions ?? [];
     for (const tx of txs) {
       for (const rawOp of tx.operations ?? []) {
