@@ -58,7 +58,7 @@ games of chance for money — ever.
 | **Runner archetype + levels + activity boosts** | ✅ | Flagship. |
 | **More archetypes** | 💡 | `reaction`, `maze` engines to broaden variety (spec model already supports it). |
 | **Cosmetics / skins** | 🔨 | **P0 shipped** — XP + levels + unlockable courier skins / parcels / trails / world themes (Wardrobe UI), all procedural, cosmetic-only. Design + phasing: [docs/cosmetics-spec.md](./docs/cosmetics-spec.md). Next: P1 coin shop + depth; P2 on-chain ownership + tradable Hive-Engine NFTs. |
-| **First-minute friction** | 📋 | Small gaps that decide whether a new player stays: the hint says "Tap" but tap is only a short hop and holding gives the full jump; after Game Over Space does nothing, so a restart needs a mouse click every time; ordinary coins award points with only a flash, no `+N`, unlike block and whale coins. *Raised by Adem, day 1.* |
+| **First-minute friction** | ✅ | The hint sits on the stage, so it is on screen on every phone, and says that holding gives the full jump; every coin shows how much the score went up; Enter restarts from the run report (PR #8). *Raised by Adem, day 1.* |
 | **Difficulty modes / endless leaderboard** | 💡 | Casual vs. hardcore; a permanent all-time board alongside the weekly. |
 
 ## 5. Hive-native depth

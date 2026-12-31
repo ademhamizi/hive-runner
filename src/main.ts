@@ -833,7 +833,7 @@ function start(autostart = false) {
   $("game-title").textContent = currentSpec.meta.title;
   $("archetype-label").textContent = currentSpec.meta.archetype;
   $("hint").textContent = currentSpec.meta.archetype === "runner"
-    ? "Tap, Space or ↑ to jump the congestion · grab credits · never drop the block"
+    ? "Tap for a hop · hold for the full jump\ntouch, Space or ↑ · grab credits · never drop the block"
     : "Move with pointer or ← → keys";
   app.renderer.background.color = parseBg(currentSpec.world.palette?.[2]) ?? 0x101018;
 
