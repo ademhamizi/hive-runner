@@ -20,6 +20,9 @@ type Answer = unknown[] | ((node: string) => unknown);
 let hive: Record<string, Answer>;
 let asked: string[];
 let calls: string[]; // the same, with the node that was asked
+let sorts: Set<string>;
+let expire: (() => void)[]; // one per request on its way: its time limit runs out
+let limits: number[];
 const post = (author: string, more = {}) => ({ author, permlink: "p", title: `By ${author}`, body: "Some words", stats: { is_pinned: false }, ...more });
 const down = () => { throw new TypeError("down"); };
 const settle = () => new Promise((r) => setImmediate(() => setImmediate(() => setImmediate(r))));
@@ -30,15 +33,17 @@ const feedOf = async (...communities: string[]) => { const f = new PostFeed(); f
 const pass = async (ms: number) => { for (let t = 0; t < ms; t += 30_000) { mock.timers.tick(30_000); await settle(); } };
 
 beforeEach(() => {
-  store.clear(); storageBlocked = false; asked = []; calls = []; feeds = [];
+  store.clear(); storageBlocked = false; asked = []; calls = []; feeds = []; sorts = new Set(); expire = []; limits = [];
+  AbortSignal.timeout = (ms) => { const c = new AbortController(); limits.push(ms); expire.push(() => c.abort()); return c.signal; };
   hive = { fresh: [post("fresh1"), post("fresh2")] };
   mock.timers.enable({ apis: ["setInterval", "Date"] });
-  (globalThis as { fetch: unknown }).fetch = async (url: string, init: { body: string }) => {
+  (globalThis as { fetch: unknown }).fetch = async (url: string, init: { body: string; signal: AbortSignal }) => {
     const { params } = JSON.parse(init.body);
     const key = params.account ? "@" + params.account : params.tag || "fresh";
-    asked.push(key); calls.push(`${key} ${url}`);
+    asked.push(key); calls.push(`${key} ${url}`); sorts.add(`${key} ${params.sort}`);
     const a = hive[key];
-    const result = await (typeof a === "function" ? a(url) : a);
+    const cut = new Promise((_, no) => init.signal.addEventListener("abort", () => no(init.signal.reason)));
+    const result = await Promise.race([typeof a === "function" ? a(url) : a, cut]);
     return { json: async () => (result === undefined ? { error: { message: `Tag ${key} does not exist` } } : { result }) };
   };
 });
@@ -50,7 +55,11 @@ test("topics: nine, ten communities, no id twice", () => {
   assert.equal(all.length, 10);
   assert.equal(new Set(all).size, 10);
   assert.equal(new Set(TOPICS.map((t) => t.id)).size, 9);
-  for (const c of all) assert.match(c, /^hive-1\d{5}$/);
+  // the ids themselves: each was checked on Hive, and a wrong one would show another community's posts
+  assert.deepEqual(Object.fromEntries(TOPICS.map((t) => [t.id, t.communities.join()])), {
+    photography: "hive-194913,hive-153349", travel: "hive-163772", food: "hive-120586", gaming: "hive-140217", art: "hive-174301",
+    fitness: "hive-193552", finance: "hive-167922", science: "hive-196387", music: "hive-193816",
+  });
 });
 
 test("topics: the choice is remembered, and clearing it leaves nothing behind", () => {
@@ -94,6 +103,15 @@ test("feed: picked communities are mixed, without their pinned posts", async () 
   assert.ok(!asked.includes("fresh"));
 });
 
+test("feed: it asks for the newest posts, and keeps every one of them", async () => {
+  const many = (who: string) => Array.from({ length: 20 }, (_, i) => post(who + i));
+  hive.a = many("a"); hive.b = many("b"); hive["@adem"] = [post("friend")];
+  assert.equal(queue(await feedOf("a", "b")).length, 40);
+  await feedOf();
+  (await feedOf()).setAccount("adem"); await settle();
+  assert.deepEqual([...sorts].sort(), ["@adem feed", "a created", "b created", "fresh created"]);
+});
+
 test("feed: picked communities are read every 5 minutes, not every 30 s", async () => {
   hive.a = [post("a1")];
   await feedOf("a");
@@ -107,6 +125,38 @@ test("feed: one community that can't be read doesn't hide the others", async () 
   hive.a = [post("a1")];
   hive.b = down;
   const f = await feedOf("a", "gone", "b");
+  assert.deepEqual(authors(f), ["a1"]);
+  assert.equal(f.kind, "topics");
+});
+
+test("feed: a community that never answers is given up after a time limit, and the others show", async () => {
+  hive.a = [post("a1")];
+  hive.silent = () => new Promise(() => {});
+  const f = await feedOf("a", "silent");
+  assert.deepEqual(authors(f), []);
+  for (let node = 0; node < 3; node++) { for (const e of expire) e(); await settle(); }
+  assert.deepEqual(authors(f), ["a1"]);
+  assert.equal(f.kind, "topics");
+  assert.equal(calls.filter((c) => c.startsWith("silent")).length, 3); // every node once
+  assert.ok(limits.every((ms) => ms === 20_000));
+});
+
+test("feed: without AbortSignal.timeout (an older browser) the feed still works", async () => {
+  (AbortSignal as { timeout: unknown }).timeout = undefined;
+  const fake = globalThis.fetch;
+  (globalThis as { fetch: unknown }).fetch = (url: string, init: object) => fake(url, { ...init, signal: new AbortController().signal });
+  assert.deepEqual(authors(await feedOf()), ["fresh1", "fresh2"]);
+});
+
+test("feed: a slow topic read, then the general feed asked for meanwhile: the topics stay", async () => {
+  let topicsArrive: (v: unknown) => void = () => {}, generalArrives: (v: unknown) => void = () => {};
+  hive.a = () => new Promise((r) => { topicsArrive = r; });
+  hive.fresh = () => new Promise((r) => { generalArrives = r; });
+  const f = await feedOf("a");
+  await pass(30_000); // still nothing from the topic, so this tick asks for the general feed
+  assert.deepEqual(asked, ["a", "fresh"]);
+  topicsArrive([post("a1")]); await settle();
+  generalArrives([post("general")]); await settle();
   assert.deepEqual(authors(f), ["a1"]);
   assert.equal(f.kind, "topics");
 });
@@ -224,8 +274,38 @@ test("feed: a picture comes from the post's details, else from its text, else th
     post("d", { body: "No picture, a [link](https://example.com/x.png)" }),
     post("e", { body: "![x](javascript:alert(1)) ![y](http://plain.example/x.png)" }),
     post("f", { body: "![x](https://a.example/\"onload=1)" }),
+    post("g", { json_metadata: { image: [""] }, body: `![x](${img("body")})` }),
+    post("h", { json_metadata: { image: ["not a link"] }, body: `![x](${img("body")})` }),
   ];
   const f = await feedOf();
   const by = Object.fromEntries(queue(f).map((p) => [p.author, p.image]));
-  assert.deepEqual(by, { a: img("meta"), b: img("body"), c: img("body"), d: undefined, e: undefined, f: undefined });
+  assert.deepEqual(by, { a: img("meta"), b: img("body"), c: img("body"), d: undefined, e: undefined, f: undefined, g: img("body"), h: img("body") });
+});
+
+// --- cleaning the text of a post ---------------------------------------------------------------------------
+const read = async (body: string) => { hive.fresh = [post("alice", { body })]; const t = performance.now(); const p = queue(await feedOf())[0]; return { post: p, ms: performance.now() - t }; };
+
+// 64 KB is the most a Hive post can hold. Each of these took 2 to 8 seconds in Node 22 before; now it is a few ms.
+for (const piece of ["<", "<a ", "[", "![", "[a](", "![a]("]) {
+  test(`text: a 64 KB post of "${piece}" doesn't freeze the game`, async () => {
+    const body = piece.repeat(Math.ceil(65_000 / piece.length));
+    const ms = Math.min((await read(body)).ms, (await read(body)).ms, (await read(body)).ms); // a busy computer can slow one down
+    assert.ok(ms < 100, `took ${Math.round(ms)} ms`);
+  });
+}
+
+test("text: a very long post keeps its excerpt and its reading time", async () => {
+  const { post: p } = await read("word ".repeat(12_000)); // 60,000 characters, three times what is read
+  assert.equal(p.minutes, 60);
+  assert.match(p.excerpt!, /^word word .*word…$/);
+});
+
+test("text: tags, pictures and links are cleaned out of the excerpt", async () => {
+  const { post: p } = await read('<div class="x">Hello</div> ![pic](https://a.b/photo (1).jpeg) from [my blog](https://a.b/c) [![pic](https://a.b/d.png)](https://a.b)<br>today');
+  assert.equal(p.excerpt, "Hello .jpeg) from my blog today");
+});
+
+test("text: a lone < doesn't swallow the text up to the next tag", async () => {
+  const { post: p } = await read("I <3 Hive. This stays. <b>And this too.</b>");
+  assert.equal(p.excerpt, "I <3 Hive. This stays. And this too.");
 });

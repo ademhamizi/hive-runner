@@ -48,7 +48,9 @@ hiveFeed.start();
 // Starts on the topics a guest picked, or the global fresh-post firehose; switches to the player's own
 // feed once they log in.
 const postFeed = new PostFeed();
-postFeed.setCommunities(communitiesOf(getTopics()));
+// The account to restore (or the ?hive= one). Its own feed is on the way, so the topics aren't read for nothing.
+const restored = cleanName(new URLSearchParams(location.search).get("hive") || localStorage.getItem("hiverunner_account") || "");
+if (!restored) postFeed.setCommunities(communitiesOf(getTopics()));
 postFeed.start();
 const vBaseline = $("v-baseline");
 const vActivity = $("v-activity");
@@ -431,8 +433,9 @@ introEl.addEventListener("close", () => {
 for (const type of ["keydown", "keyup"]) addEventListener(type, (e) => { if (introEl.open || topicsDialog.open) e.stopPropagation(); }, true);
 $("intro-begin").addEventListener("click", hideIntro);
 $("story-btn").addEventListener("click", showIntro);
-// Enter held on "Begin delivery" closes the story, focus returns here, and the key repeat would reopen it.
-$("story-btn").addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); });
+// Enter held on "Begin delivery" (or on the topics' "Done") closes the dialog, focus returns here, and the key
+// repeat would reopen it.
+for (const id of ["story-btn", "topics-open"]) $(id).addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); });
 if (!localStorage.getItem("hiverunner_intro") || new URLSearchParams(location.search).get("intro") === "1") showIntro();
 
 // Block-coin pickup → a receipt for that real block. It takes the hint's place on the ground strip for a
@@ -815,7 +818,8 @@ async function loadHive(user: string) {
     void loadEnergy(user); // real on-chain energy powers the next run
   } catch {
     hiveStatus.textContent = "couldn't load @" + user;
-    renderTopics(); // still a guest
+    postFeed.setCommunities(communitiesOf(topics)); // still a guest: their topics come back
+    renderTopics();
   }
 }
 
@@ -851,7 +855,7 @@ async function loadEnergy(user: string) {
   } catch { /* keep whatever we had */ }
 }
 
-const cleanName = (s: string) => s.trim().replace(/^@/, "").toLowerCase();
+function cleanName(s: string) { return s.trim().replace(/^@/, "").toLowerCase(); }
 
 // Keychain login: prove ownership by signing a challenge, then load the account.
 // (Score posts are Keychain-signed too, so the leaderboard is tamper-proof either way;
@@ -910,11 +914,8 @@ startBtn.addEventListener("click", () => { if (!started && !lastGameOver) beginP
 pauseBtn.addEventListener("click", () => togglePause());
 // Restart → rebuild the ready scene with the currently-equipped cosmetics (preview them anew)
 $("restart-scene").addEventListener("click", () => { start(false); showToast("↻ Scene reset — showing your equipped look"); });
-{
-  const p = new URLSearchParams(location.search).get("hive") || localStorage.getItem("hiverunner_account");
-  if (p) { hiveUser.value = p; void loadHive(cleanName(p)); } // restore session (or ?hive= override)
-  else renderTopics();
-}
+if (restored) { hiveUser.value = restored; void loadHive(restored); } // restore session (or ?hive= override)
+else renderTopics();
 
 // --- Pixi app + game lifecycle ---------------------------------------------
 const DEATH_TAP_GUARD_MS = 900; // players mash jump as they die; don't let that restart the run

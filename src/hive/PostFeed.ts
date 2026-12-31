@@ -9,6 +9,7 @@
 
 const NODES = ["https://api.hive.blog", "https://api.deathwing.me", "https://api.openhive.network"];
 let nodeIdx = 0;
+const NODE_TIMEOUT_MS = 20_000;
 
 async function rpc(method: string, params: unknown): Promise<any> {
   const first = nodeIdx; // communities are read side by side: each call still tries every node once
@@ -19,6 +20,7 @@ async function rpc(method: string, params: unknown): Promise<any> {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }),
+        signal: AbortSignal.timeout?.(NODE_TIMEOUT_MS), // a node that never answers counts as down (older browsers wait)
       });
       const j = await res.json();
       if (j.error) throw new Error(j.error.message);
@@ -135,7 +137,8 @@ export class PostFeed {
         raw = account
           ? await rpc("bridge.get_account_posts", { sort: "feed", account, limit: 20, observer: account })
           : await rpc("bridge.get_ranked_posts", { sort: "created", tag: "", observer: "" });
-        if (stale()) return;
+        // a slow topic read can be overtaken by the next tick, which then asks for this feed: the topics win
+        if (stale() || (picked && this.shown === picked)) return;
       }
       const mapped: HivePost[] = (raw ?? [])
         .filter((p) => p && p.author && p.title)
@@ -146,7 +149,8 @@ export class PostFeed {
           // a longer post: its reading time is estimated from the part that was read
           const words = text ? text.split(" ").length * Math.max(1, body.length / READ_CHARS) : 0;
           // some apps (LeoFinance's) don't list the post's pictures, so look in its text as well
-          const img = p.json_metadata?.image?.[0] ?? /!\[[^[\]]*\]\((https:[^\s)[]+)/.exec(start)?.[1];
+          const image = [p.json_metadata?.image?.[0], /!\[[^[\]]*\]\((https:[^\s)[]+)/.exec(start)?.[1]]
+            .find((u) => typeof u === "string" && /^https:\/\/[^\s"'<>]+$/.test(u));
           return {
             author: String(p.author),
             permlink: String(p.permlink ?? ""),
@@ -157,7 +161,7 @@ export class PostFeed {
             votes: Number(p.stats?.total_votes ?? p.active_votes?.length ?? 0),
             comments: Number(p.children ?? 0),
             payout: Number(p.payout ?? 0),
-            image: typeof img === "string" && /^https:\/\/[^\s"'<>]+$/.test(img) ? img : undefined,
+            image,
           };
         });
       if (mapped.length) {
