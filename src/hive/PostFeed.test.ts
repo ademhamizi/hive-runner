@@ -25,8 +25,9 @@ async function read(body: string): Promise<{ post: HivePost; ms: number }> {
 // 64 KB is the most a Hive post can hold. Each of these took 2 to 8 seconds in Node 22 before; now it is a few ms.
 for (const piece of ["<", "<a ", "[", "![", "[a](", "![a]("]) {
   test(`a 64 KB post of "${piece}" doesn't freeze the game`, async () => {
-    const { ms } = await read(piece.repeat(Math.ceil(65_000 / piece.length)));
-    assert.ok(ms < 500, `took ${Math.round(ms)} ms`);
+    const body = piece.repeat(Math.ceil(65_000 / piece.length));
+    const ms = Math.min((await read(body)).ms, (await read(body)).ms, (await read(body)).ms); // a busy computer can slow one down
+    assert.ok(ms < 100, `took ${Math.round(ms)} ms`);
   });
 }
 
