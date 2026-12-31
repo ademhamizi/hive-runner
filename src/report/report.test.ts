@@ -148,4 +148,8 @@ test("feed: a sender, an id or an amount that can't be right is left out", () =>
   for (const from of [null, 5, "<img src=x>", "a".repeat(500), "UPPER"]) assert.equal(parse({ transactions: [transfer(hive(3), from)] }).topTransfer?.from, "", String(from));
   // an amount that isn't a number doesn't hide the real transfer after it
   assert.equal(parse({ transactions: [transfer({ amount: "x", precision: 3, nai: "@@000000021" }), transfer(hive(3))] }).topTransfer?.amount, 3);
+  // nor does one no account could hold: a broken node can send any number
+  for (const amount of ["1e308 HIVE", "1000000000001.000 HIVE", "-5.000 HIVE", { amount: "1" + "0".repeat(300), precision: 3, nai: "@@000000021" }, { amount: "-9000", precision: 3, nai: "@@000000021" }])
+    assert.equal(parse({ transactions: [transfer(amount), transfer(hive(3))] }).topTransfer?.amount, 3, JSON.stringify(amount));
+  assert.equal(parse({ transactions: [transfer("1000000000000.000 HIVE")] }).topTransfer?.amount, 1e12);
 });

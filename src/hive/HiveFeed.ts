@@ -133,15 +133,19 @@ function normalizeOp(op: any): { type: string; value: any } {
   return { type: t, value: op.value ?? {} };
 }
 
+// More than all the HIVE there is. A broken node can send any number, and the report prints it.
+const AMOUNT_MAX = 1e12;
+const sane = (n: number) => (n >= 0 && n <= AMOUNT_MAX ? n : 0); // NaN fails both, so it is 0 too
+
 function parseAsset(a: any): { amount: number; symbol: string } {
   if (typeof a === "string") {
     const [v, s] = a.split(" ");
-    return { amount: parseFloat(v) || 0, symbol: s ?? "?" };
+    return { amount: sane(parseFloat(v)), symbol: s ?? "?" };
   }
   if (a && a.amount !== undefined) {
     const amount = Number(a.amount) / Math.pow(10, a.precision ?? 3);
     const symbol = a.nai === "@@000000013" ? "HBD" : a.nai === "@@000000021" ? "HIVE" : "?";
-    return { amount: Number.isFinite(amount) ? amount : 0, symbol };
+    return { amount: sane(amount), symbol };
   }
   return { amount: 0, symbol: "?" };
 }
