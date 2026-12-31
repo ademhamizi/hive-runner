@@ -13,29 +13,31 @@ trap 'exit 130' INT   # an interrupted run must not exit 0 and read as a pass
 # A fresh world: no state, an active workflow, no runs, a working button, the clock at T.
 world() {
   W="$(mktemp -d)"; WORLDS+=("$W"); mkdir -p "$W/bin"
-  cp "$HERE/fake-gh" "$W/bin/gh"; chmod +x "$W/bin/gh"
+  cp "$HERE/fake-gh" "$W/bin/gh"; cp "$HERE/fake-curl" "$W/bin/curl"; chmod +x "$W/bin/gh" "$W/bin/curl"
   printf 'Contest indexer\tactive\n' > "$W/workflows.tsv"
   : > "$W/runs.tsv"; : > "$W/calls.log"; : > "$W/alerts"; echo ok > "$W/dispatch"
   echo 'GH_TOKEN=not-a-real-token' > "$W/env"; chmod 600 "$W/env"   # as the install step prescribes
   BINPATH="$W/bin:$PATH"
-  T=1800000000
+  T=1800000000; ADAPTIVE=""
   echo; echo "== $1"
 }
 
-# One cron tick at time T.   tick [--dry-run | --status]   (ALERT_CMD, if set, replaces the alert command)
+# One cron tick at time T.   tick [--dry-run | --status]   (ALERT_CMD, if set, replaces the alert command;
+# ADAPTIVE, if set, is passed as HIVE_RUNNER_ADAPTIVE)
 tick() {
   local acmd="cat >> '$W/alerts'"; if [ -n "${ALERT_CMD:-}" ]; then acmd="$ALERT_CMD"; fi
   # timeout wraps env, not the other way round: env resolves its command with the NEW PATH, and one
   # world deliberately removes timeout from it.
-  timeout -k 5 30 env PATH="$BINPATH" FAKE_GH_DIR="$W" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
+  timeout -k 5 30 env PATH="$BINPATH" FAKE_GH_DIR="$W" FAKE_TEST_PID="$$" HIVE_RUNNER_NOW="$T" HIVE_RUNNER_ENV="$W/env" \
       HIVE_RUNNER_STATE_DIR="${STATE_DIR_OVERRIDE:-$W/state}" HIVE_RUNNER_CALL_TIMEOUT=2 \
-      HIVE_RUNNER_ALERT_CMD="$acmd" \
+      HIVE_RUNNER_ALERT_CMD="$acmd" ${ADAPTIVE:+"HIVE_RUNNER_ADAPTIVE=$ADAPTIVE"} \
       "$BASH" "$SCRIPT" "$@" > "$W/out" 2> "$W/err"
   RC=$?
   # 30s is far longer than anything here legitimately takes (the slowest world waits 3s). A tick that
   # hits it has wedged — a FIFO or a symlink the script opened instead of refusing — and the suite
   # must report that as a failure rather than hanging forever, which is what it used to do.
-  if [ "$RC" = 124 ] || [ "$RC" = 137 ]; then echo "  !! tick did not return within 30s (wedged)"; fi
+  # EXPECT_KILL: one world kills the script on purpose, and that is 137 too.
+  if [ "$RC" = 124 ] || { [ "$RC" = 137 ] && [ -z "${EXPECT_KILL:-}" ]; }; then echo "  !! tick did not return within 30s (wedged)"; fi
 }
 later()   { T=$(( T + $1 )); }                                   # the clock moves on
 finish()  {  # finish <run id> <seconds it took> <conclusion>: GitHub completes a run
@@ -335,6 +337,148 @@ cycle 20; later 30; tick --status
 check "EstimatedRTT, DevRTT and timeout are shown" has "$W/out" "EstimatedRTT    20.0s, DevRTT 10.0s"
 sed 's/^/        /' "$W/out"
 
+# --- adaptive gap (HIVE_RUNNER_ADAPTIVE=1) ----------------------------------------------------------
+board() {  # board <score time>...: the public leaderboard (what fake-curl serves) holds one score per time
+  { echo '{ "updated": 1, "current": "2027-W02", "contests": { "2027-W02": ['
+    local sep=" " t; for t in "$@"; do echo "  $sep{ \"account\": \"p$t\", \"score\": 1000, \"ts\": $t }"; sep=","; done
+    echo '] } }'; } > "$W/board"
+}
+# One cycle: press at T, the run takes 30s, the next tick sees the ACK (and reads the board), the clock
+# moves to the next press. GAP is the gap the script chose: the next press minus this one.
+acycle() { local p=$T id; tick; id=$(st pending_id); finish "$id" 30 success; later 70; tick; T=$(st next_due); GAP=$(( T - p )); }
+NEWEST=1799990000
+busy_cycle() { NEWEST=$(( NEWEST + 60 )); board "$NEWEST"; acycle; }   # a player posted since the last read
+
+world "Adaptive gap: off unless asked"
+board "$NEWEST"; acycle; acycle
+check "without HIVE_RUNNER_ADAPTIVE the gap stays HIVE_RUNNER_INTERVAL (10 min)" is "$GAP" 600
+check "and the leaderboard is never read" not has "$W/calls.log" "curl"
+ADAPTIVE=yes; tick
+check "any value but 0 or 1 stops it with a clear message" has "$W/err" "HIVE_RUNNER_ADAPTIVE must be 0 or 1, not 'yes'"
+check "and exit code 2" is "$RC" 2
+
+world "Adaptive gap: a quiet week walks up to the 20-minute ceiling and stays there"
+ADAPTIVE=1; board "$NEWEST"   # one old score, nothing new all week
+acycle
+check "1st ACK, nothing new: 10 → 15 min (+5)" is "$GAP" 900
+acycle
+check "2nd: 15 → 20 min, the ceiling" is "$GAP" 1200
+# The rest of the week, one tick per press: at the ceiling, the ACK and the next press fall in one tick.
+end=$(( 1800000000 + 7 * 86400 )); lo=99999; hi=0; n=0
+while [ "$T" -lt "$end" ] && [ "$n" -lt 2000 ]; do
+  n=$(( n + 1 )); tick
+  if [ "$(st pending_since)" = "$T" ]; then   # this tick pressed: note the gap it set
+    g=$(( $(st next_due) - T )); if [ "$g" -lt "$lo" ]; then lo=$g; fi; if [ "$g" -gt "$hi" ]; then hi=$g; fi
+    finish "$(st pending_id)" 30 success
+  fi
+  T=$(st next_due)
+done
+check "the week takes 505 presses, half the 1,008 of a fixed 10 min" is "$(presses)" 505
+check "every gap after that was 20 min: it never passed the ceiling" is "$lo $hi" "1200 1200"
+check "its only extra call is one leaderboard read per ACK" is "$(grep -c '^curl' "$W/calls.log")" "$(grep -c 'ack: run' "$W/state/indexer.log")"
+
+world "Adaptive gap: a burst of scores takes it to the 5-minute floor in 2 presses"
+ADAPTIVE=1; board "$NEWEST"; acycle; acycle
+check "quiet first: at the 20-minute ceiling" is "$GAP" 1200
+busy_cycle
+check "1st press that finds new scores: 20 → 10 min (halved)" is "$GAP" 600
+busy_cycle
+check "2nd: 10 → 5 min, the floor (from the ceiling it is always 2 presses: 20 / 2 / 2 = 5)" is "$GAP" 300
+lo=99999; for i in 1 2 3 4 5 6 7 8 9 10; do busy_cycle; if [ "$GAP" -lt "$lo" ]; then lo=$GAP; fi; done
+check "10 more busy presses: it stays at 5 min, never below" is "$lo" 300
+tick --status
+check "--status shows the gap" has "$W/out" "press gap       5 min (adaptive, 5 to 20)"
+acycle
+check "when the burst ends it walks back up: 5 → 10 min" is "$GAP" 600
+acycle; acycle
+check "→ 15 → 20 min, 5 minutes a press" is "$GAP" 1200
+
+world "Adaptive gap: it never leaves 5 to 20 min, whatever the state file says"
+ADAPTIVE=1; board "$NEWEST"; RANDOM=7; lo=99999; hi=0
+for i in $(seq 40); do
+  if [ $(( RANDOM % 2 )) = 0 ]; then busy_cycle; else acycle; fi
+  if [ "$GAP" -lt "$lo" ]; then lo=$GAP; fi; if [ "$GAP" -gt "$hi" ]; then hi=$GAP; fi
+done
+check "40 presses, busy or quiet at random: the gap reached both bounds and never passed them" is "$lo $hi" "300 1200"
+got=""
+for v in abc -5 "" missing 7 99999 18446744073709551615 0900; do   # a restart after the state file was garbled
+  : > "$W/runs.tsv"
+  if [ "$v" = missing ]; then printf 'newest=xyz\n' > "$W/state/state"; else printf 'gap=%s\nnewest=xyz\n' "$v" > "$W/state/state"; fi
+  tick; got="$got $v:$(( $(st next_due) - T ))"
+done
+check "garbage or missing gap: restart at 10 min; 7 s → 5 min; huge → 20 min (2^64 − 1 would wrap to −1); '0900' → 15 min" \
+  is "$got" " abc:600 -5:600 :600 missing:600 7:300 99999:1200 18446744073709551615:1200 0900:900"
+finish "$(st pending_id)" 30 success; later 70; tick
+check "a garbage newest-score time is simply re-read from the board at the next ACK" is "$(st newest) $RC" "$NEWEST 0"
+
+world "Adaptive gap: a failed leaderboard read changes nothing else"
+ADAPTIVE=1; board "$NEWEST"; acycle
+echo fail > "$W/board"; acycle
+check "the ACK still counts" has "$W/state/indexer.log" "ack: run 1002 finished in 30s"
+check "the log says the read failed, and why" has "$W/state/indexer.log" "adaptive: could not tell from the public leaderboard (curl: (22)"
+check "the gap stays where it was (15 min)" is "$GAP" 900
+check "it is not a failure: nothing counted, nobody alerted" is "$(st fails) $(cat "$W/alerts")" "0 "
+echo hang > "$W/board"; start=$(date +%s); acycle; took=$(( $(date +%s) - start ))
+check "a read that hangs leaves the gap where it was" is "$GAP $RC" "900 0"
+check "and is cut off after 2s, so it does not hold the lock (took ${took}s in total)" test "$took" -lt 10
+echo '<html>Too many requests</html>' > "$W/board"; acycle
+check "an answer that is not a leaderboard (an HTML error page) is not read as 'nothing new'" is "$GAP" 900
+check "and the log says so" has "$W/state/indexer.log" "(the answer is not a leaderboard)"
+
+world "Adaptive gap: a leaderboard with no score time is 'could not tell', not 'nothing new'"
+ADAPTIVE=1; board "$NEWEST"; acycle
+check "start: 15 min, and the newest score time is known" is "$GAP $(st newest)" "900 $NEWEST"
+board; acycle; acycle; acycle
+check "three such reads in a row: the gap stays, it does not walk to 20 min" is "$GAP" 900
+check "the newest score time is kept, not reset to 0" is "$(st newest)" "$NEWEST"
+check "and the log says why" has "$W/state/indexer.log" "(it holds no score time); the gap stays 15 min"
+busy_cycle
+check "so the next read that shows a new score still halves the gap: 15 → 7.5 min" is "$GAP" 450
+
+world "Adaptive gap: an oversized answer is cut off, never held in memory"
+ADAPTIVE=1; board "$NEWEST"; acycle
+echo big > "$W/board"; acycle
+check "3 MB: refused, although it holds a new score; the gap stays" is "$GAP $(st newest)" "900 $NEWEST"
+check "the ACK still counts" has "$W/state/indexer.log" "ack: run 1002 finished in 30s"
+check "and the log says why" has "$W/state/indexer.log" "(the answer is over 1 MB)"
+check "the download was stopped early: the 3 MB were never all taken" not test -e "$W/big-sent"
+
+world "Adaptive gap: the 1 MB limit counts bytes, not characters"
+ADAPTIVE=1; board "$NEWEST"; acycle
+echo wide > "$W/board"; export LC_ALL=C.UTF-8; acycle; unset LC_ALL
+check "over 1 MB in 0.26 million characters: refused, not cut and read as 'nothing new'" is "$GAP $(st newest)" "900 $NEWEST"
+check "and the log says why" has "$W/state/indexer.log" "(the answer is over 1 MB)"
+
+world "Adaptive gap: an absurdly long score time in the state file is ignored, quietly"
+ADAPTIVE=1; board "$NEWEST"; acycle; sed -i 's/^newest=.*/newest=18446744073709551615/' "$W/state/state"
+tick; id=$(st pending_id); finish "$id" 30 success; later 70; tick
+check "nothing on stderr, which cron would mail" is "$(cat "$W/err")" ""
+check "and the real score time takes its place" is "$(st newest)" "$NEWEST"
+
+world "Adaptive gap: if the script dies while adapting, the ACK is already saved"
+ADAPTIVE=1; board "$NEWEST"; acycle; due=$T
+tick; id=$(st pending_id); finish "$id" 30 success; later 70; echo die > "$W/board"; EXPECT_KILL=1 tick
+if [ "$RC" != 137 ]; then echo "  (note: the kill missed the script this time, exit code $RC)"; fi   # seen in a few % of runs on one box
+check "killed in the middle of the read: nothing is in flight any more, and the ACK time is on record" is "$(st pending_since) $(st last_ack)" "0 $T"
+check "the next press keeps the gap it had (15 min)" is "$(( $(st next_due) - due ))" 900
+T=$(st next_due); tick
+check "and it goes out: a crash here cannot wedge the presser" is "$(presses)" 3
+
+world "Adaptive gap: the starting gap is HIVE_RUNNER_INTERVAL, clamped to 5 to 20 min"
+got=""
+for v in 120 600 1800; do
+  : > "$W/runs.tsv"; rm -rf "$W/state"; ADAPTIVE=1; export HIVE_RUNNER_INTERVAL=$v; tick; unset HIVE_RUNNER_INTERVAL
+  got="$got $v:$(( $(st next_due) - T ))"
+done
+check "2 min → 5, 10 min → 10, 30 min → 20" is "$got" " 120:300 600:600 1800:1200"
+
+world "Adaptive gap: it moves only the next press; the backoff keeps its own limit"
+ADAPTIVE=1; board "$NEWEST"; acycle; busy_cycle; busy_cycle
+check "at the 5-minute floor" is "$GAP" 300
+echo 'fail:HTTP 502: Bad Gateway' > "$W/dispatch"; waits=""
+for i in 1 2 3 4; do tick; waits="$waits $(( $(st next_due) - T ))"; T=$(st next_due); done
+check "failed presses still back off 2, 4, 8, then 10 min (HIVE_RUNNER_INTERVAL), not the adaptive 5" is "$waits" " 120 240 480 600"
+
 world "The sourced env file at the documented mode 600 is accepted"
 chmod 600 "$W/env"; tick
 check "the install the header prescribes works" is "$(presses)" 1
@@ -613,6 +757,10 @@ mkdir "$W/noto"; for t in date flock mkdir cat mv wc tr cut sh sed stat env; do 
 cp "$W/bin/gh" "$W/noto/gh"; chmod +x "$W/noto/gh"
 BINPATH="$W/noto"; tick
 check "it says which tool and which package" has "$W/state/indexer.log" "timeout is not installed (package coreutils)"
+
+echo
+refused="$(cat "${WORLDS[@]/%//refused}" 2>/dev/null || true)"   # fake-curl refuses any call but the right one
+check "every leaderboard read used the right address and flags" is "$refused" ""
 
 echo
 echo "$PASSED passed, $FAILED failed"

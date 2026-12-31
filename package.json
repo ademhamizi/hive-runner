@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test indexer/index.test.mjs"
+    "test": "node --test indexer/index.test.mjs && esbuild src/report/report.test.ts --bundle --platform=node --format=esm --external:node:* --outfile=.test/report.test.mjs && node --test .test/report.test.mjs"
   },
   "dependencies": {
     "pixi.js": "^8.6.0"
