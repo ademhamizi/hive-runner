@@ -53,9 +53,7 @@ export function parseScoreOps(history: unknown, account: string): RunFact[] {
     let payload: unknown;
     try { payload = JSON.parse(v.json); } catch { continue; }
     if ((payload as { action?: unknown } | null)?.action !== "score") continue;
-    const block = typeof h.block === "number" ? h.block : undefined;
-    const trx = typeof h.trx_id === "string" ? h.trx_id : undefined;
-    const run = cleanRun(payload, unixTime(h.timestamp), block, trx);
+    const run = cleanRun(payload, unixTime(h.timestamp), h.block, h.trx_id);
     if (run) runs.push(run);
   }
   return runs;
@@ -68,6 +66,7 @@ async function readFrom(node: string, account: string): Promise<ChainRead> {
   for (let page = 0; page < MAX_PAGES; page++) {
     const limit = start === -1 ? PAGE : Math.min(PAGE, start + 1);
     const history = await historyPage(node, account, start, limit);
+    if (history.length > limit) throw new Error("more history than asked for");
     runs.push(...parseScoreOps(history, account));
     if (history.length < limit) return { runs };
     const [seq, oldest] = history[0]; // a page is oldest first

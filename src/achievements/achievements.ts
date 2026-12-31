@@ -135,10 +135,11 @@ const whole = (v: unknown, max: number): number | null =>
 
 /**
  * A run from an untrusted source (a chain op's JSON, or localStorage) as a RunFact, or null.
- * Numbers must be finite and in range; nothing is coerced from strings. The bounds are the
- * indexer's own outer limits (score 500,000, 30 minutes, level 200).
+ * Numbers must be finite and in range; nothing is coerced from strings. The bounds only keep nonsense
+ * out: a posted score the indexer rejects still counts here. That is harmless while badges are shown to
+ * the player alone. Before they are ever shown to others, apply the indexer's rules (checkScore).
  */
-export function cleanRun(raw: unknown, ts: number, block?: number, trx?: string): RunFact | null {
+export function cleanRun(raw: unknown, ts: number, block?: unknown, trx?: unknown): RunFact | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const score = whole(r.score, 500_000);
@@ -150,6 +151,9 @@ export function cleanRun(raw: unknown, ts: number, block?: number, trx?: string)
     postCoins: whole(r.postCoins, 10_000) ?? 0,
     ts: Math.floor(ts),
   };
-  if (block !== undefined && trx !== undefined) { run.block = block; run.trx = trx; }
+  // the proof is kept only whole and well-formed; without it the run still counts
+  if (Number.isSafeInteger(block) && (block as number) > 0 && typeof trx === "string" && /^[0-9a-f]{40}$/.test(trx)) {
+    run.block = block as number; run.trx = trx;
+  }
   return run;
 }
